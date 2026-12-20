@@ -1,48 +1,200 @@
-# Pair With Me
+# Pair With Me (Ollama)
 
-One Go module, one service executable (`pairwithme`), and a separate sandbox entry point (`sandbox-agent`). Service flags use pflag and the tag-based binder in `internal/config/`.
+A self-hosted solution for exposing local or private [Ollama](https://ollama.com/) models through GitHub Issues and Pull Requests. Mention `@pairwithmeai /ask <question>` (or `@pairwithmeai <question>`) in an authorized repository, and the service reads the issue thread, runs isolated model inference inside an ephemeral gVisor Kubernetes pod, and posts the answer back as a GitHub comment.
 
-## Build and run
+## Architecture
 
-Requires Go 1.26 or newer.
+```
+GitHub Issue / PR Comment (@pairwithmeai /ask ...)
+   │
+   │  HTTPS POST /webhook (HMAC-SHA256 signed)
+   ▼
+pairwithme webhook (Deployment in `pairwithme` namespace)
+   │
+   │  CloudEvent (ai.pairwithme.github.command.detected.v2)
+   ▼
+Google Cloud Pub/Sub (commands topic & worker subscription)
+   │
+   ▼
+pairwithme worker (Deployment in `pairwithme` namespace)
+   ├── 1. Fetches issue & recent thread comments via GitHub App API
+   ├── 2. Deduplicates retries via `<!-- pairwithme-result:<delivery_id> -->` marker
+   ├── 3. Launches ephemeral gVisor pod in `pairwithme-sandbox` namespace
+   │      └── sandbox-agent + pi ──(HTTPS + Bearer token)──▶ Ollama `/v1/chat/completions`
+   ├── 4. Deletes sandbox pod on completion
+   └── 5. Posts reply comment to GitHub Issue / PR (and optionally publishes to `resultTopic`)
+```
+
+### Components & Security Boundaries
+
+- **`pairwithme webhook`** ([cmd/webhook/](cmd/webhook/webhook.go)): Stateless HTTP server (`POST /webhook`, `GET /healthz`). Verifies `X-Hub-Signature-256`, ignores bot result comments (`<!-- pairwithme-result:... -->`) to prevent reply loops, and publishes structured CloudEvents to Pub/Sub.
+- **`pairwithme worker`** ([cmd/worker/](cmd/worker/worker.go)): Subscribes to Pub/Sub, enforces repository (`--repository-id`) and user (`--sender-ids`) allowlists, fetches thread context via GitHub App installation tokens, creates and attaches to sandbox pods over the Kubernetes API, posts the answer back to GitHub, and acknowledges the Pub/Sub message only after the reply is published.
+- **`sandbox-agent`** ([cmd/sandbox-agent/](cmd/sandbox-agent/main.go)): Runs inside short-lived pods using `runtimeClassName: gvisor`, `runAsNonRoot: true` (`65532:65532`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`, and a writable `/work` `emptyDir`. It drives the pinned `pi` CLI (`@earendil-works/pi-coding-agent`) with only `done` and `blocked` tools enabled.
+- **Namespace & Network Isolation**: The Helm chart requires the sandbox namespace (`pairwithme-sandbox`) to be separate from the worker namespace (`pairwithme`). Sandbox pods carry no Kubernetes or GCP credentials and are governed by a `NetworkPolicy` that denies all ingress and egress by default unless explicitly enabled via `sandbox.egress`.
+- **Ollama Endpoint**: Ollama stays bound to your local machine or private network behind an authenticated HTTPS tunnel/gateway (such as ngrok) that validates `Authorization: Bearer <token>` and exposes `/v1/chat/completions`.
+
+## Prerequisites
+
+- **Kubernetes cluster** with the `gvisor` `RuntimeClass` available, plus `kubectl` and `helm` (`v3+`).
+- **Google Cloud project** with a Pub/Sub topic (e.g. `pairwithme.commands`), a subscription for the worker (e.g. `pairwithme-ask-worker`), and Workload Identity Federation (or a GCP credentials JSON Secret).
+- **GitHub App** with:
+  - **Issues** (Read & Write) and **Pull requests** (Read & Write) permissions.
+  - Subscribed to `Issue comment` and `Pull request review comment` webhook events.
+  - App ID, RSA private key (`.pem`), and webhook signing secret.
+- **Ollama** running with a tool-capable model preloaded, exposed over an authenticated HTTPS endpoint.
+
+## Build and Push Images
+
+Build both images for your Kubernetes node architecture (for example `linux/amd64`):
+
+```sh
+APP_IMAGE=REGISTRY/REPOSITORY/pairwithme:VERSION
+SANDBOX_IMAGE=REGISTRY/REPOSITORY/pairwithme-sandbox:VERSION
+
+docker build --platform linux/amd64 -t "$APP_IMAGE" .
+docker build --platform linux/amd64 -f Dockerfile.sandbox --target node -t "$SANDBOX_IMAGE" .
+docker push "$APP_IMAGE"
+docker push "$SANDBOX_IMAGE"
+```
+
+## Deploy to Kubernetes
+
+### 1. Create namespaces and secrets
+
+Create separate namespaces for the control plane (`pairwithme`) and ephemeral sandboxes (`pairwithme-sandbox`):
+
+```sh
+kubectl create namespace pairwithme
+kubectl create namespace pairwithme-sandbox
+```
+
+Create the GitHub webhook signing secret in the `pairwithme` namespace:
+
+```sh
+kubectl -n pairwithme create secret generic pairwithme-github-webhook \
+  --from-file=webhook-secret=/path/to/github-webhook-secret
+```
+
+For the worker's GitHub App private key and Ollama tunnel bearer token, you can either store them in **GCP Secret Manager** (recommended on GKE with Workload Identity) or create Kubernetes Secrets in `pairwithme`:
+
+```sh
+# Optional Kubernetes Secret alternatives (if not using GCP Secret Manager):
+kubectl -n pairwithme create secret generic pairwithme-github-app-key \
+  --from-file=private-key.pem=/path/to/github-app-private-key.pem
+
+kubectl -n pairwithme create secret generic pairwithme-ollama-token \
+  --from-file=token=/path/to/ollama-tunnel-token
+```
+
+### 2. Deploy the webhook chart
+
+Deploy [charts/pairwithme-webhook](charts/pairwithme-webhook/README.md) with `helm template ... | kubectl apply` (or `helm upgrade --install`):
+
+```sh
+helm template pairwithme-receiver ./charts/pairwithme-webhook \
+  --namespace pairwithme \
+  --set-string image.ref="$APP_IMAGE" \
+  --set-string gcp.project=PROJECT_ID \
+  --set-string pubsub.topic=pairwithme.commands \
+  --set-string webhookSecret.name=pairwithme-github-webhook \
+  --set-string serviceAccount.annotations."iam\.gke\.io/gcp-service-account"=WEBHOOK_GSA@PROJECT_ID.iam.gserviceaccount.com \
+  | kubectl apply -n pairwithme -f -
+```
+
+> [!NOTE]
+> See [charts/pairwithme-webhook/README.md](charts/pairwithme-webhook/README.md) for Ingress TLS options, using an existing service account, mounting a `gcp.credentialsSecret`, or attaching to an existing shared GKE Ingress.
+
+### 3. Deploy the worker chart
+
+Create a `worker-values.yaml` file for [charts/pairwithme-worker](charts/pairwithme-worker/README.md):
+
+```yaml
+image: REGISTRY/REPOSITORY/pairwithme:VERSION
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: WORKER_GSA@PROJECT_ID.iam.gserviceaccount.com
+gcpProject: PROJECT_ID
+subscription: pairwithme-ask-worker
+resultTopic: "" # optional Pub/Sub topic for ai.pairwithme.sandbox.ask.completed.v1 events
+repositoryID: "123456"
+senderIDs: "1234,5678" # CSV of numeric GitHub user IDs allowed to invoke @pairwithmeai
+github:
+  appID: "987654"
+  privateKeySecret: projects/PROJECT_ID/secrets/GITHUB_APP_PRIVATE_KEY/versions/latest
+  # Or use the Kubernetes Secret created above instead of privateKeySecret:
+  # privateKeySecretName: pairwithme-github-app-key
+sandbox:
+  namespace: pairwithme-sandbox
+  image: REGISTRY/REPOSITORY/pairwithme-sandbox:VERSION
+  maxTurns: 4
+  egress:
+    allowDNS: true
+    allowHTTPS: true
+ollama:
+  url: https://YOUR_TUNNEL_HOST
+  model: YOUR_TOOL_CAPABLE_MODEL_TAG
+  contextWindow: 8192
+  maxTokens: 2048
+  tokenSecret: projects/PROJECT_ID/secrets/OLLAMA_TUNNEL_TOKEN/versions/latest
+  # Or use the Kubernetes Secret created above instead of tokenSecret:
+  # secretName: pairwithme-ollama-token
+```
+
+Render and apply the worker chart with `kubectl`:
+
+```sh
+helm template pairwithme-queue ./charts/pairwithme-worker \
+  --namespace pairwithme \
+  -f worker-values.yaml \
+  | kubectl apply -n pairwithme -f -
+```
+
+(Or install directly with `helm upgrade --install pairwithme-queue ./charts/pairwithme-worker --namespace pairwithme -f worker-values.yaml --wait`.)
+
+## Verify the Deployment
+
+Check that the webhook and worker pods are running:
+
+```sh
+kubectl -n pairwithme get pods
+```
+
+Verify the webhook health endpoint:
+
+```sh
+kubectl -n pairwithme port-forward svc/pairwithme-receiver-webhook 8080:80
+curl -fsS http://localhost:8080/healthz
+```
+
+Post an authorized `@pairwithmeai /ask ...` comment on a GitHub issue in the configured repository, then watch the ephemeral gVisor sandbox pod spin up and exit and check worker logs:
+
+```sh
+kubectl -n pairwithme-sandbox get pods -w
+kubectl -n pairwithme logs -l app.kubernetes.io/name=pairwithme-worker -f
+```
+
+A successful run posts a reply comment to the issue prefixed with `<!-- pairwithme-result:<delivery_id> -->`.
+
+## Local Build, Test & Layout
+
+Requires Go 1.26 or newer:
 
 ```sh
 go build -o bin/pairwithme ./cmd/pairwithme
 ./bin/pairwithme help
-./bin/pairwithme version --json
 ./bin/pairwithme webhook --help
+./bin/pairwithme worker --help
 go test ./...
 ```
 
-You can also run a command without building first: `go run ./cmd/pairwithme version`.
+- `cmd/pairwithme/` — main CLI entry point (`webhook`, `worker`, `version`, `help`).
+- `cmd/sandbox-agent/` — entry point inside the `Dockerfile.sandbox` container.
+- `internal/webhook/` — GitHub webhook signature verification and CloudEvent publishing.
+- `internal/worker/` — Pub/Sub consumer, thread context assembly, deduplication, and GitHub replies.
+- `internal/github/` — GitHub App JWT auth, installation tokens, and issue/comment REST client.
+- `internal/sandbox/` — Kubernetes Pod + WebSocket attach client and sandbox protocol.
+- `charts/` — Helm charts for `pairwithme-webhook` and `pairwithme-worker`.
 
-## GitHub webhook
+## License
 
-The webhook verifies signed GitHub deliveries and publishes supported comment and installation events to an existing Google Cloud Pub/Sub topic. It preserves the existing `@pairwithmeai` GitHub handle and CloudEvent identifiers so existing integrations still work.
-
-```sh
-./bin/pairwithme webhook \
-  --github.webhook-secret-file=/path/to/webhook-secret \
-  --gcp.project=PROJECT_ID \
-  --pubsub.topic=TOPIC_ID
-```
-
-Use Application Default Credentials or pass `--gcp.credentials-file`. The identity needs permission to publish to the topic. The secret file must contain the exact GitHub webhook secret bytes. Configure GitHub to send to `POST /webhook` via HTTPS at your ingress. The service listens on port 8080 by default and exposes `GET /healthz`.
-
-## Deploy to Kubernetes
-
-Build the container with the root `Dockerfile`. See the [webhook Helm chart and deployment guide](charts/pairwithme-webhook/README.md) for a standalone install or an in-place update of the existing GKE release.
-
-For one always-on webhook pod and one worker pod, see the [worker and sandbox deployment guide](charts/pairwithme-worker/README.md). Build the on-demand sandbox with `docker build -f Dockerfile.sandbox --target node -t pairwithme-sandbox:dev .`. The worker initially supports comment-only `/ask`, sends inference to an authenticated Ollama tunnel, and publishes results to a separate Pub/Sub topic.
-
-## Layout
-
-- `cmd/pairwithme/` — service entry point; registers subcommands.
-- `cmd/help/`, `cmd/version/`, `cmd/webhook/`, `cmd/worker/` — subcommands linked into that binary.
-- `cmd/sandbox-agent/` — entry point inside the on-demand sandbox image.
-- `internal/cli/` — argument dispatch, help routing, and exit codes.
-- `internal/webhook/` — the webhook HTTP service, backed by `internal/events/`, `internal/invocation/`, and `internal/messaging/`.
-
-To add a utility, create a regular Go package in `cmd/<name>/`, implement `Run(ctx context.Context, args []string, stdout, stderr io.Writer) int`, and register it in `cmd/pairwithme/main.go`. The router adds it to `help` automatically. Return `0` for success, `1` for runtime errors, or `2` for invalid usage; only `main` calls `os.Exit`.
-
-Commands define their options as tagged structs. Create a fresh `pflag.FlagSet` per invocation, call `config.Bind`, parse the arguments, then call `config.Validate` before using the options. Follow `cmd/version/` to expose `FlagUsages` from the same binding so `help <command>` shows the actual flags. See [configuration binding](internal/config/README.md) for supported tags.
+Licensed under the MIT License. See [LICENSE.md](LICENSE.md).
