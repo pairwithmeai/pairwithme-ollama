@@ -1,0 +1,5 @@
+apiVersion: v2
+name: pairwithme-webhook
+description: Pair With Me GitHub webhook receiver and Pub/Sub publisher
+version: 0.1.0
+type: application

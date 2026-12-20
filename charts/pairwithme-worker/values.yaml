@@ -1,0 +1,27 @@
+image: ""
+serviceAccount:
+  annotations: {}
+gcpProject: ""
+subscription: ""
+resultTopic: "" # optional Pub/Sub topic for sandbox results
+repositoryID: ""
+senderIDs: "" # CSV of numeric GitHub user IDs
+github:
+  appID: ""
+  privateKeySecret: "" # Secret Manager version: projects/PROJECT/secrets/SECRET/versions/VERSION
+  privateKeySecretName: "" # alternative: Kubernetes Secret in release namespace, key private-key.pem
+sandbox:
+  namespace: pairwithme-sandbox
+  image: ""
+  maxTurns: 4
+  egress:
+    allowDNS: false
+    allowHTTPS: false
+    rules: []
+ollama:
+  url: ""
+  model: ""
+  contextWindow: 8192
+  maxTokens: 2048
+  tokenSecret: "" # Secret Manager version: projects/PROJECT/secrets/SECRET/versions/VERSION
+  secretName: "" # alternative: Kubernetes Secret in release namespace, key token

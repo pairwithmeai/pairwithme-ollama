@@ -1,0 +1,44 @@
+replicaCount: 1
+
+image:
+  # Full image reference, preferably with an immutable tag or digest.
+  ref: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  # For GKE with a linked Google service account, set iam.gke.io/gcp-service-account.
+  annotations: {}
+
+gcp:
+  project: ""
+  # Prefer Workload Identity. For an existing credentials Secret, provide its name.
+  credentialsSecret:
+    name: ""
+    key: credentials.json
+pubsub:
+  topic: pairwithme.commands
+webhookSecret:
+  name: ""
+  key: webhook-secret
+
+service:
+  port: 80
+  annotations: {}
+  # Attach this Service to a GKE Ingress owned by another chart in the
+  # same namespace. Create a pod NEG and /healthz BackendConfig only.
+  sharedGkeIngress: false
+
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  # Existing TLS secret for controllers that use spec.tls.
+  tlsSecretName: ""
+
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {memory: 512Mi}

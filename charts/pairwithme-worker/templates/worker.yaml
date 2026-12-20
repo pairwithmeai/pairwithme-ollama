@@ -1,0 +1,182 @@
+{{- $name := .Release.Name -}}
+{{- $sandboxNS := required "sandbox.namespace is required" .Values.sandbox.namespace -}}
+{{- if eq $sandboxNS .Release.Namespace }}
+{{- fail "the sandbox namespace must be separate from the worker namespace" }}
+{{- end }}
+{{- $tokenSecret := .Values.ollama.tokenSecret -}}
+{{- $secretName := .Values.ollama.secretName -}}
+{{- if or (and $tokenSecret $secretName) (not (or $tokenSecret $secretName)) }}
+{{- fail "choose exactly one of ollama.tokenSecret and ollama.secretName" }}
+{{- end }}
+{{- $ghAppID := required "github.appID is required" .Values.github.appID -}}
+{{- $ghKeySecret := .Values.github.privateKeySecret -}}
+{{- $ghKeySecretName := .Values.github.privateKeySecretName -}}
+{{- if or (and $ghKeySecret $ghKeySecretName) (not (or $ghKeySecret $ghKeySecretName)) }}
+{{- fail "choose exactly one of github.privateKeySecret and github.privateKeySecretName" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pairwithme-sandbox
+  namespace: {{ $sandboxNS }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $sandboxNS }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods/attach]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $sandboxNS }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-deny-sandbox
+  namespace: {{ $sandboxNS }}
+spec:
+  podSelector:
+    matchLabels:
+      pairwithme.dev/role: agent
+  policyTypes: [Ingress, Egress]
+  {{- if or .Values.sandbox.egress.allowDNS .Values.sandbox.egress.allowHTTPS .Values.sandbox.egress.rules }}
+  egress:
+    {{- if .Values.sandbox.egress.allowDNS }}
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- end }}
+    {{- if .Values.sandbox.egress.allowHTTPS }}
+    - ports:
+        - {protocol: TCP, port: 443}
+    {{- end }}
+    {{- with .Values.sandbox.egress.rules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+      app.kubernetes.io/name: pairwithme-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name }}
+        app.kubernetes.io/name: pairwithme-worker
+    spec:
+      serviceAccountName: {{ $name }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: worker
+          image: {{ required "image is required" .Values.image | quote }}
+          args:
+            - worker
+            - {{ printf "--gcp.project=%s" (required "gcpProject is required" .Values.gcpProject) | quote }}
+            - {{ printf "--pubsub.subscription=%s" (required "subscription is required" .Values.subscription) | quote }}
+            {{- if .Values.resultTopic }}
+            - {{ printf "--result-topic=%s" .Values.resultTopic | quote }}
+            {{- end }}
+            - {{ printf "--repository-id=%s" (toString (required "repositoryID is required" .Values.repositoryID)) | quote }}
+            - {{ printf "--sender-ids=%s" (toString (required "senderIDs is required" .Values.senderIDs)) | quote }}
+            - {{ printf "--github.app-id=%s" (toString $ghAppID) | quote }}
+            {{- if $ghKeySecret }}
+            - {{ printf "--github.private-key-secret=%s" $ghKeySecret | quote }}
+            {{- else }}
+            - --github.private-key-file=/var/run/secrets/pairwithme/github/private-key.pem
+            {{- end }}
+            - {{ printf "--sandbox.namespace=%s" $sandboxNS | quote }}
+            - {{ printf "--sandbox.image=%s" (required "sandbox.image is required" .Values.sandbox.image) | quote }}
+            {{- if .Values.sandbox.maxTurns }}
+            - {{ printf "--sandbox.max-turns=%d" (int .Values.sandbox.maxTurns) | quote }}
+            {{- end }}
+            - {{ printf "--ollama.url=%s" (required "ollama.url is required" .Values.ollama.url) | quote }}
+            - {{ printf "--ollama.model=%s" (required "ollama.model is required" .Values.ollama.model) | quote }}
+            {{- if .Values.ollama.contextWindow }}
+            - {{ printf "--ollama.context-window=%d" (int .Values.ollama.contextWindow) | quote }}
+            {{- end }}
+            {{- if .Values.ollama.maxTokens }}
+            - {{ printf "--ollama.max-tokens=%d" (int .Values.ollama.maxTokens) | quote }}
+            {{- end }}
+            {{- if $tokenSecret }}
+            - {{ printf "--ollama.token-secret=%s" $tokenSecret | quote }}
+            {{- else }}
+            - --ollama.token-file=/var/run/secrets/pairwithme/ollama/token
+            {{- end }}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          {{- if or $secretName $ghKeySecretName }}
+          volumeMounts:
+            {{- if $secretName }}
+            - name: ollama
+              mountPath: /var/run/secrets/pairwithme/ollama
+              readOnly: true
+            {{- end }}
+            {{- if $ghKeySecretName }}
+            - name: github-key
+              mountPath: /var/run/secrets/pairwithme/github
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if $secretName }}
+        - name: ollama
+          secret:
+            secretName: {{ $secretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: token, path: token}
+        {{- end }}
+        {{- if $ghKeySecretName }}
+        - name: github-key
+          secret:
+            secretName: {{ $ghKeySecretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: private-key.pem, path: private-key.pem}
+        {{- end }}
+          {{- end }}

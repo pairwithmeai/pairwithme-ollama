@@ -1,0 +1,217 @@
+// Package worker implements the Pub/Sub worker subcommand.
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jbrisbin/pairwithme/internal/config"
+	"github.com/jbrisbin/pairwithme/internal/github"
+	"github.com/jbrisbin/pairwithme/internal/messaging"
+	"github.com/jbrisbin/pairwithme/internal/sandbox"
+	"github.com/jbrisbin/pairwithme/internal/secrets"
+	"github.com/jbrisbin/pairwithme/internal/worker"
+	"github.com/spf13/pflag"
+)
+
+type options struct {
+	GCP struct {
+		Project         string `required:"true" usage:"Google Cloud project for Pub/Sub"`
+		CredentialsFile string `usage:"Google credential JSON file; omit for Application Default Credentials"`
+	} `config:"gcp"`
+	PubSub       messaging.SubscriberConfig `config:"pubsub"`
+	GitHub       github.Config              `config:"github"`
+	ResultTopic  string                     `usage:"Optional Pub/Sub topic for sandbox results (not the webhook input topic)"`
+	RepositoryID int64                      `required:"true" usage:"GitHub repository ID allowed to launch sandbox requests"`
+	SenderIDs    []string                   `config:"sender-ids" required:"true" usage:"CSV of GitHub user IDs allowed to launch sandbox requests"`
+	Sandbox      struct {
+		Namespace string        `default:"pairwithme-sandbox" usage:"Dedicated gVisor sandbox namespace"`
+		Image     string        `required:"true" usage:"Sandbox image reference; use an immutable tag or digest"`
+		Timeout   time.Duration `default:"10m" usage:"Maximum model task runtime, excluding pod startup"`
+		MaxTurns  int           `config:"max-turns" default:"4" usage:"Maximum model turns per request"`
+	}
+	Ollama struct {
+		URL           string `required:"true" usage:"ngrok HTTPS URL for Ollama (the /v1 suffix is optional)"`
+		Model         string `required:"true" usage:"Exact Ollama model tag"`
+		ContextWindow int    `config:"context-window" default:"8192" usage:"Model context window size"`
+		MaxTokens     int    `config:"max-tokens" default:"2048" usage:"Maximum tokens per model response"`
+		TokenSecret   string `usage:"Secret Manager version resource containing the tunnel bearer token"`
+		TokenFile     string `usage:"File containing the tunnel bearer token (alternative to --ollama.token-secret)"`
+	}
+}
+
+func newFlags(opts *options) (*pflag.FlagSet, error) {
+	flags := pflag.NewFlagSet("worker", pflag.ContinueOnError)
+	return flags, config.Bind(flags, opts)
+}
+
+// FlagUsages describes the same flags accepted by Run.
+func FlagUsages() (string, error) {
+	flags, err := newFlags(new(options))
+	if err != nil {
+		return "", err
+	}
+	return flags.FlagUsages(), nil
+}
+
+// Run consumes Pub/Sub deliveries until the caller cancels the context.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var opts options
+	flags, err := newFlags(&opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "worker: %v\n", err)
+		return 1
+	}
+	flags.SetOutput(stdout)
+	if err := flags.Parse(args); err != nil {
+		if err == pflag.ErrHelp {
+			return 0
+		}
+		fmt.Fprintf(stderr, "worker: %v\n", err)
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "worker: unexpected arguments")
+		return 2
+	}
+	if err := config.Validate(flags, &opts); err != nil {
+		fmt.Fprintf(stderr, "worker: %v\n", err)
+		return 2
+	}
+	ids, err := opts.validate()
+	if err != nil {
+		fmt.Fprintf(stderr, "worker: %v\n", err)
+		return 2
+	}
+	if ctx.Err() != nil {
+		return 0
+	}
+	if err := serve(ctx, opts, ids); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(stderr, "worker: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func (o *options) validate() ([]int64, error) {
+	if err := messaging.ValidateProject(o.GCP.Project); err != nil {
+		return nil, err
+	}
+	if err := o.PubSub.Validate(); err != nil {
+		return nil, err
+	}
+	if o.GitHub.AppID <= 0 {
+		return nil, errors.New("--github.app-id must be positive")
+	}
+	if (o.GitHub.PrivateKeySecret == "") == (strings.TrimSpace(o.GitHub.PrivateKeyFile) == "") {
+		return nil, errors.New("choose exactly one of --github.private-key-secret and --github.private-key-file")
+	}
+	if o.GitHub.PrivateKeySecret != "" && !secrets.ValidVersion(o.GitHub.PrivateKeySecret) {
+		return nil, errors.New("--github.private-key-secret must be projects/PROJECT/secrets/SECRET/versions/VERSION (a number or latest)")
+	}
+	baseURL, err := ollamaBaseURL(o.Ollama.URL)
+	if err != nil {
+		return nil, err
+	}
+	if (o.Ollama.TokenSecret == "") == (strings.TrimSpace(o.Ollama.TokenFile) == "") {
+		return nil, errors.New("choose exactly one of --ollama.token-secret and --ollama.token-file")
+	}
+	if o.Ollama.TokenSecret != "" && !secrets.ValidVersion(o.Ollama.TokenSecret) {
+		return nil, errors.New("--ollama.token-secret must be projects/PROJECT/secrets/SECRET/versions/VERSION (a number or latest)")
+	}
+	if o.Ollama.ContextWindow <= 0 || o.Ollama.MaxTokens <= 0 {
+		return nil, errors.New("--ollama.context-window and --ollama.max-tokens must be positive")
+	}
+	if o.Sandbox.MaxTurns <= 0 {
+		return nil, errors.New("--sandbox.max-turns must be positive")
+	}
+	if o.Sandbox.Timeout < time.Second || o.Sandbox.Timeout > time.Hour || o.PubSub.MaxExtension < o.Sandbox.Timeout+12*time.Minute {
+		return nil, errors.New("--sandbox.timeout must be 1s to 1h and the ack extension must cover the timeout plus 12m")
+	}
+	if o.RepositoryID <= 0 || len(o.SenderIDs) == 0 {
+		return nil, errors.New("--repository-id and --sender-ids must contain positive GitHub IDs")
+	}
+	if strings.TrimSpace(o.Ollama.Model) == "" || strings.TrimSpace(o.Sandbox.Namespace) == "" || strings.TrimSpace(o.Sandbox.Image) == "" {
+		return nil, errors.New("model, sandbox namespace and sandbox image must not be empty")
+	}
+	ids := make([]int64, 0, len(o.SenderIDs))
+	for _, value := range o.SenderIDs {
+		id, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, errors.New("--sender-ids must contain positive GitHub IDs")
+		}
+		ids = append(ids, id)
+	}
+	o.Ollama.URL = baseURL
+	return ids, nil
+}
+
+func ollamaBaseURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawPath != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return "", errors.New("--ollama.url must be an HTTPS tunnel URL, without credentials, query or fragment")
+	}
+	switch u.Path {
+	case "", "/", "/v1", "/v1/":
+		u.Path = "/v1"
+		return u.String(), nil
+	default:
+		return "", errors.New("--ollama.url must point to the tunnel root or /v1")
+	}
+}
+
+func serve(ctx context.Context, o options, senderIDs []int64) error {
+	token, err := loadToken(ctx, o.Ollama.TokenSecret, o.Ollama.TokenFile, o.GCP.CredentialsFile)
+	if err != nil {
+		return err
+	}
+	gh, err := github.Open(ctx, o.GitHub, o.GCP.CredentialsFile)
+	if err != nil {
+		return err
+	}
+	client, err := sandbox.InCluster(o.Sandbox.Namespace)
+	if err != nil {
+		return err
+	}
+	var publish func(context.Context, []byte, map[string]string) error
+	if strings.TrimSpace(o.ResultTopic) != "" {
+		publisher, err := messaging.OpenPubSub(ctx, o.GCP.Project, o.GCP.CredentialsFile)
+		if err != nil {
+			return err
+		}
+		defer publisher.Close()
+		publish = func(ctx context.Context, data []byte, attrs map[string]string) error {
+			_, err := publisher.Publish(ctx, o.ResultTopic, data, attrs)
+			return err
+		}
+	}
+	receiver, err := messaging.OpenSubscriber(ctx, o.GCP.Project, o.GCP.CredentialsFile, o.PubSub)
+	if err != nil {
+		return err
+	}
+	defer receiver.Close()
+	consumer := worker.Consumer{
+		RepositoryID: o.RepositoryID,
+		SenderIDs:    senderIDs,
+		GitHub:       gh,
+		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
+			model := sandbox.Model{
+				BaseURL:       o.Ollama.URL,
+				API:           "openai-completions",
+				ID:            o.Ollama.Model,
+				Token:         token,
+				ContextWindow: o.Ollama.ContextWindow,
+				MaxTokens:     o.Ollama.MaxTokens,
+			}
+			return client.Ask(ctx, o.Sandbox.Image, id, question, model, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+		},
+		Publish: publish,
+	}
+	return receiver.Receive(ctx, consumer.Handle)
+}

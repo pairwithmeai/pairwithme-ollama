@@ -1,0 +1,7 @@
+{
+  "action": "added",
+  "installation": {"id": 12345, "app_id": 678, "account": {"id": 99, "login": "example", "type": "Organization"}},
+  "sender": {"id": 102, "login": "administrator"},
+  "repositories_added": [{"id": 200, "full_name": "example/added"}],
+  "repositories_removed": [{"id": 300, "full_name": "example/removed"}]
+}

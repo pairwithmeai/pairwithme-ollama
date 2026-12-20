@@ -1,0 +1,22 @@
+{
+  "specversion": "1.0",
+  "id": "local-unmarshal-001",
+  "source": "https://pairwithme.ai/github/webhooks",
+  "type": "ai.pairwithme.github.command.detected.v2",
+  "subject": "repositories/100/issues/1",
+  "time": "2026-10-16T18:05:00Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "delivery_id": "local-unmarshal-001",
+    "installation_id": 12345,
+    "repository": {"id": 100, "full_name": "example/demo"},
+    "target": {"number": 1, "is_pull_request": false},
+    "comment": {
+      "id": 1001,
+      "url": "https://github.com/example/demo/issues/1#issuecomment-1001",
+      "author": "developer"
+    },
+    "sender": "developer",
+    "command": "/spec"
+  }
+}

@@ -1,0 +1,114 @@
+package sandbox
+
+// The worker and cmd/sandbox-agent speak a one-shot protocol over the pod's
+// attached stdin and stdout:
+//
+//	stdin:  one JSON Task line, then exactly Task.ArchiveSize bytes of gzip tar
+//	stdout: JSON Event lines; result terminates the run.
+//
+// Pi talks to the model proxy over the network with Task.Model.Token. The
+// pod holds no other credential.
+
+// Task is everything one sandbox run needs besides the source archive.
+type Task struct {
+	RunID        string            `json:"run_id"`
+	Prompt       string            `json:"prompt"`
+	Instructions string            `json:"instructions"`
+	Context      map[string]string `json:"context,omitempty"` // file name -> content, written under /work/context
+	Model        Model             `json:"model"`
+	Tools        []string          `json:"tools"`
+	Thinking     string            `json:"thinking,omitempty"`
+	Export       bool              `json:"export,omitempty"`
+	TimeoutSecs  int               `json:"timeout_secs"`
+	MaxTurns     int               `json:"max_turns,omitempty"`
+
+	ArchiveSize   int64  `json:"archive_size"`
+	ArchiveSHA256 string `json:"archive_sha256"`
+}
+
+// Model is pi's provider configuration. BaseURL is the model proxy.
+type Model struct {
+	BaseURL       string `json:"base_url"`
+	API           string `json:"api"` // pi API name, e.g. openai-responses
+	ID            string `json:"id"`
+	Token         string `json:"token"`
+	ContextWindow int    `json:"context_window,omitempty"`
+	MaxTokens     int    `json:"max_tokens,omitempty"`
+	Reasoning     bool   `json:"reasoning,omitempty"`
+}
+
+// Event types. A heartbeat carries nothing; it keeps the attach stream from
+// going idle while pi runs a long command.
+const (
+	EventLog       = "log"
+	EventHeartbeat = "heartbeat"
+	EventResult    = "result"
+)
+
+// Event is one stdout line from the sandbox agent.
+type Event struct {
+	Activity string  `json:"activity,omitempty"` // only tool execution starts
+	Type     string  `json:"type"`               // log, heartbeat or result
+	Msg      string  `json:"msg,omitempty"`
+	Result   *Result `json:"result,omitempty"`
+}
+
+// Outcomes reported in Result.Outcome.
+const (
+	OutcomeDone    = "done"
+	OutcomeBlocked = "blocked"
+	OutcomeFailed  = "failed"
+)
+
+const (
+	FailureTimeout = "timeout"
+	FailureAgent   = "agent_error"
+)
+
+// StoppedBudget is Result.Stopped when the model proxy refused a call because
+// the installation or repository reached its monthly budget.
+const StoppedBudget = "budget"
+
+// Result is how the run ended and, when the task asked for it, the changed tree.
+type Result struct {
+	Failure   string      `json:"failure,omitempty"`
+	Outcome   string      `json:"outcome"`
+	Summary   string       `json:"summary,omitempty"`  // markdown for the reply comment or PR body
+	Complete  *bool        `json:"complete,omitempty"` // nil means complete for older markers
+	Remaining []Remaining  `json:"remaining,omitempty"`
+	Title     string       `json:"title,omitempty"`   // PR title when changes are published
+	Reason    string       `json:"reason,omitempty"`  // blocked reason
+	Stopped   string       `json:"stopped,omitempty"` // why a done but incomplete run stopped early, such as StoppedBudget
+	Detail    string       `json:"detail,omitempty"`
+	Tests     []string     `json:"tests,omitempty"`
+	Error     string       `json:"error,omitempty"`
+	Changes   []Change     `json:"changes,omitempty"`
+	Rejected  []Rejected   `json:"rejected,omitempty"`
+	Turns     int          `json:"turns,omitempty"`
+	// ToolCalls counts nonempty tool names on execution start, including failed and terminal tools.
+	ToolCalls map[string]int `json:"tool_calls,omitempty"`
+}
+
+// IsComplete reports whether the run completed its request. Missing data from
+// older done markers retains the original complete behavior.
+func (r Result) IsComplete() bool { return r.Complete == nil || *r.Complete }
+
+// Remaining is an unfinished spec item or task and what remains to do.
+type Remaining struct {
+	Item string `json:"item"`
+	Note string `json:"note"`
+}
+
+// Change is one changed path against the base tree.
+type Change struct {
+	Path    string `json:"path"`
+	Content []byte `json:"content,omitempty"` // base64 in JSON
+	Mode    string `json:"mode,omitempty"`    // "100644" or "100755"
+	Delete  bool   `json:"delete,omitempty"`
+}
+
+// Rejected is a changed path that cannot be published.
+type Rejected struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"` // symlink, nested_repo, too_large, omitted
+}

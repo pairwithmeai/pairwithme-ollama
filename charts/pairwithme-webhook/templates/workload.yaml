@@ -1,0 +1,133 @@
+{{- $name := include "pairwithme-webhook.name" . -}}
+{{- $credentials := .Values.gcp.credentialsSecret -}}
+{{- $serviceAnnotations := deepCopy .Values.service.annotations -}}
+{{- if .Values.service.sharedGkeIngress -}}
+{{- if .Values.ingress.enabled -}}
+{{- fail "service.sharedGkeIngress requires ingress.enabled=false: the existing shared Ingress owns the frontend" -}}
+{{- end -}}
+{{- $_ := set $serviceAnnotations "cloud.google.com/neg" `{"ingress":true}` -}}
+{{- $_ := set $serviceAnnotations "cloud.google.com/backend-config" (dict "ports" (dict "http" $name) | toJson) -}}
+{{- end -}}
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "pairwithme-webhook.serviceAccount" . }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "pairwithme-webhook.selector" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "pairwithme-webhook.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pairwithme-webhook.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pairwithme-webhook.serviceAccount" . }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: webhook
+          image: {{ required "image.ref is required" .Values.image.ref | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - webhook
+            - {{ printf "--gcp.project=%s" (required "gcp.project is required" .Values.gcp.project) | quote }}
+            - {{ printf "--pubsub.topic=%s" (required "pubsub.topic is required" .Values.pubsub.topic) | quote }}
+            - --github.webhook-secret-file=/var/run/secrets/pairwithme/github/webhook-secret
+            {{- if $credentials.name }}
+            - --gcp.credentials-file=/var/run/secrets/pairwithme/gcp/credentials.json
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: github
+              mountPath: /var/run/secrets/pairwithme/github
+              readOnly: true
+            {{- if $credentials.name }}
+            - name: gcp
+              mountPath: /var/run/secrets/pairwithme/gcp
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: github
+          secret:
+            secretName: {{ required "webhookSecret.name is required" .Values.webhookSecret.name | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.webhookSecret.key | quote }}
+                path: webhook-secret
+        {{- if $credentials.name }}
+        - name: gcp
+          secret:
+            secretName: {{ $credentials.name | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $credentials.key | quote }}
+                path: credentials.json
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  {{- with $serviceAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    {{- include "pairwithme-webhook.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+{{- if .Values.service.sharedGkeIngress }}
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: {{ $name }}
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080
+    checkIntervalSec: 10
+    timeoutSec: 5
+    healthyThreshold: 1
+    unhealthyThreshold: 3
+{{- end }}

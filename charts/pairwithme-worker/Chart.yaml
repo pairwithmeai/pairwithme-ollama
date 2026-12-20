@@ -1,0 +1,5 @@
+apiVersion: v2
+name: pairwithme-worker
+description: Pair With Me Pub/Sub worker for on-demand gVisor sandboxes
+version: 0.1.0
+type: application

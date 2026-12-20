@@ -1,0 +1,6 @@
+{
+  "action": "created",
+  "installation": {"id": 12345, "app_id": 678, "account": {"id": 99, "login": "example", "type": "Organization"}},
+  "sender": {"id": 101, "login": "developer", "type": "User"},
+  "repositories": [{"id": 100, "full_name": "example/demo", "private": true}]
+}

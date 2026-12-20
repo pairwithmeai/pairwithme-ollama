@@ -1,0 +1,77 @@
+# syntax=docker/dockerfile:1
+# Language sandbox images on Debian trixie. Every target has Node.js, the
+# pinned pi CLI, the bundled pi extension, git, ripgrep and sandbox-agent.
+# The go and python targets add their toolchain. Images hold no credentials,
+# run as UID 65532 with a read-only root, and write only to /work.
+#
+#   docker build -f Dockerfile.sandbox --target node   -t sandbox-node .
+#   docker build -f Dockerfile.sandbox --target go     -t sandbox-go .
+#   docker build -f Dockerfile.sandbox --target python -t sandbox-python .
+ARG GO_IMAGE=golang:1.26.5-trixie@sha256:f1a132429b98724a904e9b3bdbaed399d8f923203c3e5170e6def66d0a7cc04c
+ARG NODE_IMAGE=node:24.22.2-trixie-slim@sha256:0820eaa85e07d0490446dd01d14707e17e6108a36988cf374899cd057eb3812d
+
+FROM ${GO_IMAGE} AS build
+WORKDIR /src
+# Copy only the packages sandbox-agent builds from (go list -deps ./cmd/sandbox-agent).
+# Their module dependencies are downloaded during the build.
+COPY go.mod go.sum ./
+COPY cmd/sandbox-agent/ ./cmd/sandbox-agent/
+COPY internal/sandbox/ ./internal/sandbox/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/sandbox-agent ./cmd/sandbox-agent
+
+FROM ${GO_IMAGE} AS gopls
+ARG GOPLS_VERSION=v0.23.0
+RUN CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags="-s -w" "golang.org/x/tools/gopls@${GOPLS_VERSION}"
+
+FROM ${NODE_IMAGE} AS node
+RUN corepack enable --install-directory /usr/local/bin pnpm yarn \
+    && test -x /usr/local/bin/pnpm \
+    && test -x /usr/local/bin/yarn
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+COPY images/pi/package.json images/pi/package-lock.json /opt/pi/
+RUN cd /opt/pi \
+    && npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
+    && npm cache clean --force \
+    && ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi \
+    && pi --version
+COPY --from=build /out/sandbox-agent /usr/local/bin/
+COPY images/pi/extension.mjs /opt/pairwithme/pi-extension.mjs
+RUN groupadd --gid 65532 nonroot \
+    && useradd --uid 65532 --gid 65532 --no-create-home --home-dir /work/home --shell /usr/sbin/nologin nonroot \
+    && mkdir -p /work/home \
+    && chown -R 65532:65532 /work
+ENV HOME=/work/home \
+    TMPDIR=/work/cache/tmp \
+    PI_CODING_AGENT_DIR=/work/home/.pi \
+    PAIRWITHME_PI_EXTENSION=/opt/pairwithme/pi-extension.mjs \
+    npm_config_cache=/work/cache/npm \
+    npm_config_store_dir=/work/cache/pnpm-store \
+    COREPACK_HOME=/work/cache/corepack \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    DO_NOT_TRACK=1
+USER 65532:65532
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/sandbox-agent"]
+
+FROM node AS go
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=gopls /usr/local/go /usr/local/go
+COPY --from=gopls /out/gopls /usr/local/bin/
+ENV PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    GOTOOLCHAIN=local GOFLAGS=-mod=mod GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+    GOPATH=/work/cache/go GOMODCACHE=/work/cache/go/pkg/mod GOCACHE=/work/cache/go-build
+USER 65532:65532
+
+FROM node AS python
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-pip python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+ENV PIP_CACHE_DIR=/work/cache/pip PIP_BREAK_SYSTEM_PACKAGES=1 PYTHONUSERBASE=/work/cache/pyuser \
+    PATH=/work/cache/pyuser/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER 65532:65532

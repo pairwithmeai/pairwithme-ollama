@@ -1,0 +1,6 @@
+{
+  "action": "deleted",
+  "installation": {"id": 12345, "app_id": 678, "account": {"id": 99, "login": "example", "type": "Organization"}},
+  "sender": {"id": 102, "login": "administrator"},
+  "repositories": [{"id": 100, "full_name": "example/demo"}]
+}

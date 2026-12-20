@@ -1,0 +1,60 @@
+{
+  "action": "created",
+  "issue": {
+    "number": 1,
+    "title": "Add a health endpoint",
+    "body": "Expose a lightweight health endpoint without requiring GitHub authentication.",
+    "html_url": "https://github.com/example/demo/issues/1",
+    "user": {
+      "login": "developer",
+      "id": 101,
+      "type": "User",
+      "site_admin": false
+    },
+    "id": 2001,
+    "state": "open",
+    "locked": false,
+    "labels": [],
+    "assignee": null,
+    "milestone": null,
+    "comments": 1,
+    "created_at": "2026-10-16T18:00:00Z",
+    "updated_at": "2026-10-16T18:05:00Z"
+  },
+  "comment": {
+    "id": 1001,
+    "body": "@pairwithmeai /spec",
+    "html_url": "https://github.com/example/demo/issues/1#issuecomment-1001",
+    "user": {
+      "login": "developer",
+      "id": 101,
+      "type": "User",
+      "site_admin": false
+    },
+    "node_id": "IC_mock_1001",
+    "created_at": "2026-10-16T18:05:00Z",
+    "updated_at": "2026-10-16T18:05:00Z",
+    "author_association": "OWNER"
+  },
+  "repository": {
+    "id": 100,
+    "name": "demo",
+    "full_name": "example/demo",
+    "owner": {
+      "login": "example"
+    },
+    "private": false,
+    "html_url": "https://github.com/example/demo",
+    "description": "Mock repository for local webhook development",
+    "default_branch": "main"
+  },
+  "installation": {
+    "id": 12345
+  },
+  "sender": {
+    "login": "developer",
+    "id": 101,
+    "type": "User",
+    "site_admin": false
+  }
+}

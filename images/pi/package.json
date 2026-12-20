@@ -1,0 +1,9 @@
+{
+  "name": "pairwithme-pi",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pinned pi CLI for the sandbox images. Installed with npm ci --ignore-scripts into /opt/pi.",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0"
+  }
+}
