@@ -1,0 +1,7 @@
+# Never bundle local overrides in chart archives or release metadata.
+values-*.yaml
+values-*.yml
+values.*.yaml
+values.*.yml
+*-values.yaml
+*-values.yml

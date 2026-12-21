@@ -2,3 +2,11 @@
 /pairwithme
 /pairwithme.exe
 .DS_Store
+
+# Local Helm deployment overrides. Keep chart defaults in version control.
+/charts/*/values-*.yaml
+/charts/*/values-*.yml
+/charts/*/values.*.yaml
+/charts/*/values.*.yml
+*-values.yaml
+*-values.yml
