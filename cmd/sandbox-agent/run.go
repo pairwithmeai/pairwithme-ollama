@@ -38,7 +38,8 @@ type Config struct {
 
 	ExtraEnv []string // appended to pi's environment (tests)
 
-	ToolLog func(message, activity string) // tool starts only; ordinary diagnostics do not count
+	SendChat func([]byte)
+	ToolLog  func(message, activity string) // tool starts only; ordinary diagnostics do not count
 }
 
 func (c *Config) defaults() {
@@ -116,7 +117,12 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	if err := writeContext(cfg.contextDir(), task.Context); err != nil {
 		return fail("context: %v", err)
 	}
-	args, err := preparePi(cfg, task)
+	baseURL, closeRelay, err := startRelay(in, cfg.SendChat)
+	if err != nil {
+		return fail("start model relay: %v", err)
+	}
+	defer closeRelay()
+	args, err := preparePi(cfg, task, baseURL)
 	if err != nil {
 		return fail("pi config: %v", err)
 	}
@@ -162,8 +168,8 @@ func readTask(in *bufio.Reader) (sandbox.Task, error) {
 		return t, err
 	}
 	switch {
-	case t.Model.BaseURL == "" || t.Model.ID == "" || t.Model.API == "" || t.Model.Token == "":
-		return t, errors.New("model base_url, id, api and token are required")
+	case t.Model.ID == "" || t.Model.API != "openai-completions":
+		return t, errors.New("model id and openai-completions api are required")
 	case strings.ContainsAny(t.Model.ID, "\x00\n"):
 		return t, errors.New("invalid model id")
 	case len(t.Tools) == 0:
@@ -194,7 +200,7 @@ func writeContext(dir string, files map[string]string) error {
 }
 
 // preparePi writes pi's model and settings files and returns its arguments.
-func preparePi(cfg Config, t sandbox.Task) ([]string, error) {
+func preparePi(cfg Config, t sandbox.Task, baseURL string) ([]string, error) {
 	instructions := filepath.Join(cfg.WorkRoot, "instructions.md")
 	if err := os.WriteFile(instructions, []byte(t.Instructions), 0o644); err != nil {
 		return nil, err
@@ -207,9 +213,9 @@ func preparePi(cfg Config, t sandbox.Task) ([]string, error) {
 		model["maxTokens"] = t.Model.MaxTokens
 	}
 	models := map[string]any{"providers": map[string]any{providerID: map[string]any{
-		"baseUrl": strings.TrimRight(t.Model.BaseURL, "/"),
+		"baseUrl": baseURL,
 		"api":     t.Model.API,
-		"apiKey":  t.Model.Token,
+		"apiKey":  "local-relay",
 		"models":  []any{model},
 	}}}
 	if err := writeJSON(filepath.Join(cfg.AgentDir, "models.json"), models); err != nil {
@@ -268,13 +274,30 @@ type piStats struct {
 	ToolCalls map[string]int
 }
 
+// Inherit only the sandbox image's shell and toolchain settings. Secrets
+// must stay outside the pod entirely, since tools can inspect other processes.
+func piEnvironment() []string {
+	var env []string
+	for _, key := range []string{
+		"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "DO_NOT_TRACK",
+		"npm_config_cache", "npm_config_store_dir", "COREPACK_HOME", "COREPACK_ENABLE_DOWNLOAD_PROMPT",
+		"GOTOOLCHAIN", "GOFLAGS", "GOPROXY", "GOSUMDB", "GOPATH", "GOMODCACHE", "GOCACHE",
+		"PIP_CACHE_DIR", "PIP_BREAK_SYSTEM_PACKAGES", "PYTHONUSERBASE",
+	} {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}
+
 // runPi starts pi, sends the prompt and waits for the agent to finish. If pi
 // stops without calling done or blocked it is nudged once. It returns the
 // observed turn and tool execution totals, including on failure.
 func runPi(ctx context.Context, cfg Config, p *procs, args []string, runID, prompt string, maxTurns int, log func(string)) (stats piStats, err error) {
 	cmd := exec.Command(cfg.PiPath, args...)
 	cmd.Dir = cfg.repoDir()
-	cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+cfg.AgentDir, "PAIRWITHME_WORK="+cfg.WorkRoot, "PAIRWITHME_RUN_ID="+runID)
+	cmd.Env = append(piEnvironment(), "PI_CODING_AGENT_DIR="+cfg.AgentDir, "PAIRWITHME_WORK="+cfg.WorkRoot, "PAIRWITHME_RUN_ID="+runID)
 	cmd.Env = append(cmd.Env, cfg.ExtraEnv...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()

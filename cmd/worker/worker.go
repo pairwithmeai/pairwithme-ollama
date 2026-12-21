@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,8 @@ import (
 )
 
 type options struct {
-	GCP struct {
+	BaseURL string `config:"-"`
+	GCP     struct {
 		Project         string `required:"true" usage:"Google Cloud project for Pub/Sub"`
 		CredentialsFile string `usage:"Google credential JSON file; omit for Application Default Credentials"`
 	} `config:"gcp"`
@@ -37,7 +39,7 @@ type options struct {
 		MaxTurns  int           `config:"max-turns" default:"4" usage:"Maximum model turns per request"`
 	}
 	Ollama struct {
-		URL           string `required:"true" usage:"ngrok HTTPS URL for Ollama (the /v1 suffix is optional)"`
+		URLFile       string `config:"url-file" required:"true" usage:"File containing the Ollama HTTPS tunnel URL"`
 		Model         string `required:"true" usage:"Exact Ollama model tag"`
 		ContextWindow int    `config:"context-window" default:"8192" usage:"Model context window size"`
 		MaxTokens     int    `config:"max-tokens" default:"2048" usage:"Maximum tokens per model response"`
@@ -115,7 +117,14 @@ func (o *options) validate() ([]int64, error) {
 	if o.GitHub.PrivateKeySecret != "" && !secrets.ValidVersion(o.GitHub.PrivateKeySecret) {
 		return nil, errors.New("--github.private-key-secret must be projects/PROJECT/secrets/SECRET/versions/VERSION (a number or latest)")
 	}
-	baseURL, err := ollamaBaseURL(o.Ollama.URL)
+	if strings.TrimSpace(o.Ollama.URLFile) == "" {
+		return nil, errors.New("--ollama.url-file is required")
+	}
+	raw, err := os.ReadFile(o.Ollama.URLFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading Ollama URL file: %w", err)
+	}
+	baseURL, err := ollamaBaseURL(strings.TrimSpace(string(raw)))
 	if err != nil {
 		return nil, err
 	}
@@ -148,21 +157,21 @@ func (o *options) validate() ([]int64, error) {
 		}
 		ids = append(ids, id)
 	}
-	o.Ollama.URL = baseURL
+	o.BaseURL = baseURL
 	return ids, nil
 }
 
 func ollamaBaseURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawPath != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
-		return "", errors.New("--ollama.url must be an HTTPS tunnel URL, without credentials, query or fragment")
+		return "", errors.New("Ollama URL must be an HTTPS tunnel URL, without credentials, query or fragment")
 	}
 	switch u.Path {
 	case "", "/", "/v1", "/v1/":
 		u.Path = "/v1"
 		return u.String(), nil
 	default:
-		return "", errors.New("--ollama.url must point to the tunnel root or /v1")
+		return "", errors.New("Ollama URL must point to the tunnel root or /v1")
 	}
 }
 
@@ -202,14 +211,12 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		GitHub:       gh,
 		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
 			model := sandbox.Model{
-				BaseURL:       o.Ollama.URL,
 				API:           "openai-completions",
 				ID:            o.Ollama.Model,
-				Token:         token,
 				ContextWindow: o.Ollama.ContextWindow,
 				MaxTokens:     o.Ollama.MaxTokens,
 			}
-			return client.Ask(ctx, o.Sandbox.Image, id, question, model, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			return client.Ask(ctx, o.Sandbox.Image, id, question, sandbox.Endpoint{Model: model, BaseURL: o.BaseURL, Token: token}, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
 		},
 		Publish: publish,
 	}

@@ -12,7 +12,7 @@ import (
 )
 
 func TestReadTask(t *testing.T) {
-	valid := `{"run_id":"r1","prompt":"hello","instructions":"be brief","model":{"base_url":"https://example.com/v1","api":"openai-completions","id":"llama3","token":"tok"},"tools":["done","blocked"],"archive_size":10,"archive_sha256":"abc"}` + "\n"
+	valid := `{"run_id":"r1","prompt":"hello","instructions":"be brief","model":{"api":"openai-completions","id":"llama3"},"tools":["done","blocked"],"archive_size":10,"archive_sha256":"abc"}` + "\n"
 	task, err := readTask(bufio.NewReader(strings.NewReader(valid)))
 	if err != nil {
 		t.Fatalf("readTask valid: %v", err)
@@ -22,9 +22,9 @@ func TestReadTask(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		`{"run_id":"r1","prompt":"","model":{"base_url":"https://example.com/v1","api":"openai-completions","id":"llama3","token":"tok"},"tools":["done"]}` + "\n",
-		`{"run_id":"r1","prompt":"hi","model":{"base_url":"","api":"openai-completions","id":"llama3","token":"tok"},"tools":["done"]}` + "\n",
-		`{"run_id":"r1","prompt":"hi","model":{"base_url":"https://example.com/v1","api":"openai-completions","id":"llama3","token":"tok"},"tools":[]}` + "\n",
+		`{"run_id":"r1","prompt":"","model":{"api":"openai-completions","id":"llama3"},"tools":["done"]}` + "\n",
+		`{"run_id":"r1","prompt":"hi","model":{"api":"","id":"llama3"},"tools":["done"]}` + "\n",
+		`{"run_id":"r1","prompt":"hi","model":{"api":"openai-completions","id":"llama3"},"tools":[]}` + "\n",
 	} {
 		if _, err := readTask(bufio.NewReader(strings.NewReader(bad))); err == nil {
 			t.Fatalf("expected error for %s", bad)
@@ -44,10 +44,10 @@ func TestPreparePiDeduplicatesTools(t *testing.T) {
 		RunID:        "r1",
 		Prompt:       "hi",
 		Instructions: "answer",
-		Model:        sandbox.Model{BaseURL: "https://example.com/v1", API: "openai-completions", ID: "llama3", Token: "tok"},
+		Model:        sandbox.Model{API: "openai-completions", ID: "llama3"},
 		Tools:        []string{"done", "blocked"},
 	}
-	args, err := preparePi(cfg, task)
+	args, err := preparePi(cfg, task, "http://127.0.0.1:1234/v1")
 	if err != nil {
 		t.Fatalf("preparePi: %v", err)
 	}

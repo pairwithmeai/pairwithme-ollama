@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 )
@@ -11,18 +12,22 @@ func TestWorkerFlags(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	urlFile := t.TempDir() + "/url"
+	if err := os.WriteFile(urlFile, []byte("https://tunnel.example.com\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	args := []string{
 		"--gcp.project=test", "--pubsub.subscription=in",
 		"--repository-id=123", "--sender-ids=456,789", "--sandbox.image=registry/test:v1",
 		"--github.app-id=42", "--github.private-key-secret=projects/test/secrets/gh-key/versions/latest",
-		"--ollama.url=https://tunnel.example.com", "--ollama.model=test",
+		"--ollama.url-file=" + urlFile, "--ollama.model=test",
 		"--ollama.token-secret=projects/test/secrets/tunnel-token/versions/latest",
 	}
 	if code := Run(ctx, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("canceled command exit code %d: %s", code, &stderr)
 	}
 	for _, tc := range []struct{ flag, message string }{
-		{"--ollama.url=http://tunnel.example.com/v1", "HTTPS"},
+		{"--ollama.url-file=", "url-file"},
 		{"--ollama.token-secret=projects/test/secrets/tunnel-token", "versions/VERSION"},
 		{"--ollama.token-secret=", "choose exactly one"},
 		{"--ollama.token-file=unused", "choose exactly one"},
@@ -47,6 +52,9 @@ func TestWorkerFlags(t *testing.T) {
 }
 
 func TestOllamaBaseURL(t *testing.T) {
+	if _, err := ollamaBaseURL("http://tunnel.example.com"); err == nil {
+		t.Fatal("accepted HTTP")
+	}
 	for _, path := range []string{"", "/", "/v1", "/v1/"} {
 		if got, err := ollamaBaseURL("https://tunnel.example.com" + path); err != nil || got != "https://tunnel.example.com/v1" {
 			t.Errorf("path %q: got %q, err %v", path, got, err)

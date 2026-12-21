@@ -19,7 +19,7 @@ import (
 
 // Ask runs a comment-only task. No repository archive, executable tools,
 // Kubernetes credentials, persistent volume, or cloud credentials are passed in.
-func (c *Client) Ask(ctx context.Context, image, id, prompt string, model Model, timeout time.Duration, maxTurns int) (Result, error) {
+func (c *Client) Ask(ctx context.Context, image, id, prompt string, endpoint Endpoint, timeout time.Duration, maxTurns int) (Result, error) {
 	if maxTurns <= 0 {
 		maxTurns = 4
 	}
@@ -29,14 +29,14 @@ func (c *Client) Ask(ctx context.Context, image, id, prompt string, model Model,
 	}
 	archiveHash := sha256.Sum256(archive)
 	task := Task{
-		RunID: id, Prompt: prompt, Model: model,
+		RunID: id, Prompt: prompt, Model: endpoint.Model,
 		Instructions: "Answer the question using the issue/thread context and question provided in the prompt. You have no repository filesystem context. Call done with your answer, or blocked if you cannot answer.",
 		Tools:        []string{"done", "blocked"}, TimeoutSecs: int(timeout.Seconds()), MaxTurns: maxTurns,
 		ArchiveSize: int64(len(archive)), ArchiveSHA256: hex.EncodeToString(archiveHash[:]),
 	}
 	idHash := sha256.Sum256([]byte(id))
 	name := fmt.Sprintf("pwm-%x", idHash[:16])
-	pod := AgentPod{Name: name, Image: image, Deadline: timeout + 11*time.Minute, CPU: "500m", Memory: "1Gi", WorkSize: "1Gi", DNS: true}
+	pod := AgentPod{Name: name, Image: image, Deadline: timeout + 11*time.Minute, CPU: "500m", Memory: "1Gi", WorkSize: "1Gi"}
 	if _, err := c.CreatePod(ctx, pod.Manifest()); err != nil {
 		var status *StatusError
 		if errors.As(err, &status) && status.Status == http.StatusConflict {
@@ -76,7 +76,7 @@ func (c *Client) Ask(ctx context.Context, image, id, prompt string, model Model,
 	if _, err := stream.Write(archive); err != nil {
 		return Result{}, fmt.Errorf("write sandbox archive: %w", err)
 	}
-	return readAskResult(stream)
+	return readAskResult(stream, endpoint.relay(run, stream, maxTurns))
 }
 
 func emptyArchive() ([]byte, error) {
@@ -91,13 +91,19 @@ func emptyArchive() ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func readAskResult(r io.Reader) (Result, error) {
+func readAskResult(r io.Reader, chat func([]byte) error) (Result, error) {
 	lines := bufio.NewScanner(r)
-	lines.Buffer(make([]byte, 4096), 1<<20)
+	lines.Buffer(make([]byte, 4096), 6<<20)
 	for lines.Scan() {
 		var event Event
 		if err := json.Unmarshal(lines.Bytes(), &event); err != nil {
 			return Result{}, errors.New("invalid sandbox protocol event")
+		}
+		if event.Type == EventChat {
+			if err := chat(event.Chat); err != nil {
+				return Result{}, err
+			}
+			continue
 		}
 		if event.Type != EventResult {
 			continue

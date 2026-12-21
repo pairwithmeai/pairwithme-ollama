@@ -15,11 +15,12 @@ sandbox:
   image: ""
   maxTurns: 4
   egress:
+    enabled: false # Inference uses attach. Ignore all rules below unless explicitly enabled.
     allowDNS: false
     allowHTTPS: false
     rules: []
 ollama:
-  url: ""
+  urlSecretName: "" # existing Kubernetes Secret with key url
   model: ""
   contextWindow: 8192
   maxTokens: 2048

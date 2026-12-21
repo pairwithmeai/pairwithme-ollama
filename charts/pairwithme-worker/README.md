@@ -26,7 +26,14 @@ The `node` target includes pi and the sandbox agent. The `go` and `python` build
 2. Create a subscription on the webhook's command topic (and optionally a separate results topic if you also want Pub/Sub result events). Configure retry backoff and a dead-letter topic on the input subscription for repeated infrastructure failures. Grant the worker identity `roles/pubsub.subscriber` on the input subscription (and `roles/pubsub.publisher` on the results topic if `resultTopic` is set). Use GKE Workload Identity Federation to bind that identity to the worker Kubernetes service account (whose name is the Helm release name). Give the sandbox account no IAM roles.
 3. Configure GitHub App credentials so the worker can read issue threads and post replies. Provide `github.appID` and either `github.privateKeySecret` (a Secret Manager version resource, granting `roles/secretmanager.secretAccessor`) or `github.privateKeySecretName` (an existing Kubernetes Secret in the release namespace with key `private-key.pem`).
 4. Keep Ollama bound to localhost and use an authenticated ngrok HTTPS endpoint. The worker's OpenAI-compatible client sends `Authorization: Bearer …` and calls `/v1/chat/completions`. Configure the edge or local gateway to enforce that bearer token and allow only the inference route; don't publish Ollama's raw API or rely on the URL being secret. Use a preloaded model that supports tool calling. Store the tunnel's bearer token in Secret Manager and grant the worker identity `roles/secretmanager.secretAccessor` on that secret. This is the token your endpoint validates, not the ngrok agent authtoken. Confirm an unauthenticated request is rejected.
-5. The chart installs a deny-all `NetworkPolicy` for sandbox pods by default. On a cluster that enforces network policy for gVisor, enable `sandbox.egress.allowDNS: true` and `sandbox.egress.allowHTTPS: true` (or supply custom `sandbox.egress.rules` / an FQDN-aware egress policy) so the sandbox pod can reach your authenticated model endpoint while keeping metadata, the Kubernetes API, and other workloads blocked.
+5. Keep `sandbox.egress.enabled` false and verify that the cluster enforces NetworkPolicy for gVisor. Inference needs no sandbox DNS or outbound network access. Only the worker needs to reach the tunnel.
+
+Create the endpoint Secret in the worker namespace from a local file containing the HTTPS URL (with or without `/v1`). Keep the file outside the repository.
+
+```sh
+kubectl -n pairwithme create secret generic example-model-endpoint \
+  --from-file=url=/path/to/ollama-tunnel-url
+```
 
 Use the webhook's [existing deployment guide](../pairwithme-webhook/README.md) for the receiver. For the worker, create a values file such as:
 
@@ -44,11 +51,8 @@ sandbox:
   namespace: pairwithme-ask-sandbox
   image: REGISTRY/REPOSITORY/pairwithme-sandbox:VERSION
   maxTurns: 4
-  egress:
-    allowDNS: true
-    allowHTTPS: true
 ollama:
-  url: https://YOUR_TUNNEL_HOST
+  urlSecretName: example-model-endpoint
   model: YOUR_TOOL_CAPABLE_MODEL_TAG
   contextWindow: 8192
   maxTokens: 2048
@@ -57,7 +61,13 @@ ollama:
 
 For a linked Google service account, set `serviceAccount.annotations` with `iam.gke.io/gcp-service-account` and set up the IAM binding in GCP. For direct Workload Identity Federation, grant the topic/subscription permissions to the Kubernetes service account principal instead.
 
-`ollama.url` and `ollama.tokenSecret` map to `--ollama.url` and `--ollama.token-secret`. The worker adds `/v1` if omitted and reads the token at startup with Application Default Credentials (or `--gcp.credentials-file` when running the CLI directly). Restart the worker after rotating the token. You can use a numeric secret version instead of `latest`.
+`ollama.urlSecretName` mounts key `url` read-only in the worker. The `--ollama.url-file` flag contains only the file path. Restart the worker after changing the URL or token.
+
+### Upgrading from direct sandbox access
+
+Rebuild and deploy the worker and sandbox images together. The attach protocol changed. Replace the old `ollama.url` value with `ollama.urlSecretName` and remove the old value from deployment inputs. Rotate any URL previously committed to Git and the bearer token previously sent to sandboxes. Old Git and Helm revisions may retain the URL.
+
+Pi sees a loopback URL and a placeholder key. Even a shell with access to Pi's files can only use the relay for chat completions during that run. The worker enforces the configured model and output limit. Each request, including retries and compaction, consumes one of `sandbox.maxTurns` calls. The endpoint must support OpenAI-compatible streaming with a final `[DONE]` event. Restrict access to pod logs because the attach stdout stream carries encoded chat requests, including issue content.
 
 Alternatively, set `ollama.secretName` instead of `ollama.tokenSecret` to mount an existing Kubernetes Secret with key `token` (`--ollama.token-file`).
 

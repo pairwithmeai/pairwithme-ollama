@@ -20,7 +20,7 @@ pairwithme worker (Deployment in `pairwithme` namespace)
    ├── 1. Fetches issue & recent thread comments via GitHub App API
    ├── 2. Deduplicates retries via `<!-- pairwithme-result:<delivery_id> -->` marker
    ├── 3. Launches ephemeral gVisor pod in `pairwithme-sandbox` namespace
-   │      └── sandbox-agent + pi ──(HTTPS + Bearer token)──▶ Ollama `/v1/chat/completions`
+   │      └── sandbox-agent + pi ◀── attach stream ──▶ worker ── HTTPS + bearer token ──▶ Ollama
    ├── 4. Deletes sandbox pod on completion
    └── 5. Posts reply comment to GitHub Issue / PR (and optionally publishes to `resultTopic`)
 ```
@@ -30,8 +30,8 @@ pairwithme worker (Deployment in `pairwithme` namespace)
 - **`pairwithme webhook`** ([cmd/webhook/](cmd/webhook/webhook.go)): Stateless HTTP server (`POST /webhook`, `GET /healthz`). Verifies `X-Hub-Signature-256`, ignores bot result comments (`<!-- pairwithme-result:... -->`) to prevent reply loops, and publishes structured CloudEvents to Pub/Sub.
 - **`pairwithme worker`** ([cmd/worker/](cmd/worker/worker.go)): Subscribes to Pub/Sub, enforces repository (`--repository-id`) and user (`--sender-ids`) allowlists, fetches thread context via GitHub App installation tokens, creates and attaches to sandbox pods over the Kubernetes API, posts the answer back to GitHub, and acknowledges the Pub/Sub message only after the reply is published.
 - **`sandbox-agent`** ([cmd/sandbox-agent/](cmd/sandbox-agent/main.go)): Runs inside short-lived pods using `runtimeClassName: gvisor`, `runAsNonRoot: true` (`65532:65532`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`, and a writable `/work` `emptyDir`. It drives the pinned `pi` CLI (`@earendil-works/pi-coding-agent`) with only `done` and `blocked` tools enabled.
-- **Namespace & Network Isolation**: The Helm chart requires the sandbox namespace (`pairwithme-sandbox`) to be separate from the worker namespace (`pairwithme`). Sandbox pods carry no Kubernetes or GCP credentials and are governed by a `NetworkPolicy` that denies all ingress and egress by default unless explicitly enabled via `sandbox.egress`.
-- **Ollama Endpoint**: Ollama stays bound to your local machine or private network behind an authenticated HTTPS tunnel/gateway (such as ngrok) that validates `Authorization: Bearer <token>` and exposes `/v1/chat/completions`.
+- **Namespace & Network Isolation**: The Helm chart requires the sandbox namespace (`pairwithme-sandbox`) to be separate from the worker namespace (`pairwithme`). Sandbox pods carry no Kubernetes or GCP credentials and are governed by a `NetworkPolicy` that denies all ingress and egress by default unless explicitly enabled via `sandbox.egress.enabled` and explicit rules.
+- **Ollama Endpoint**: Only the worker receives the tunnel URL and bearer token. Pi uses a loopback endpoint that relays chat completions over Kubernetes attach. Ollama stays bound to your local machine or private network behind an authenticated HTTPS tunnel/gateway (such as ngrok) that validates `Authorization: Bearer <token>` and exposes `/v1/chat/completions`.
 
 ## Prerequisites
 
@@ -73,6 +73,13 @@ Create the GitHub webhook signing secret in the `pairwithme` namespace:
 ```sh
 kubectl -n pairwithme create secret generic pairwithme-github-webhook \
   --from-file=webhook-secret=/path/to/github-webhook-secret
+```
+
+Create the endpoint Secret in the worker namespace from a local file containing the HTTPS URL (with or without `/v1`). Keep the file outside the repository.
+
+```sh
+kubectl -n pairwithme create secret generic example-model-endpoint \
+  --from-file=url=/path/to/ollama-tunnel-url
 ```
 
 For the worker's GitHub App private key and Ollama tunnel bearer token, you can either store them in **GCP Secret Manager** (recommended on GKE with Workload Identity) or create Kubernetes Secrets in `pairwithme`:
@@ -127,11 +134,8 @@ sandbox:
   namespace: pairwithme-sandbox
   image: REGISTRY/REPOSITORY/pairwithme-sandbox:VERSION
   maxTurns: 4
-  egress:
-    allowDNS: true
-    allowHTTPS: true
 ollama:
-  url: https://YOUR_TUNNEL_HOST
+  urlSecretName: example-model-endpoint
   model: YOUR_TOOL_CAPABLE_MODEL_TAG
   contextWindow: 8192
   maxTokens: 2048

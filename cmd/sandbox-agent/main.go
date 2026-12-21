@@ -50,6 +50,7 @@ func main() {
 	defer stop()
 
 	out := &eventWriter{w: bufio.NewWriter(os.Stdout)}
+	cfg.SendChat = func(body []byte) { out.write(sandbox.Event{Type: sandbox.EventChat, Chat: body}) }
 	stopBeat := out.heartbeat(heartbeatEvery)
 	cfg.ToolLog = func(msg, activity string) {
 		out.write(sandbox.Event{Type: sandbox.EventLog, Msg: msg, Activity: activity})

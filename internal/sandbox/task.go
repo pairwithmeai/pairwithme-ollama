@@ -6,8 +6,8 @@ package sandbox
 //	stdin:  one JSON Task line, then exactly Task.ArchiveSize bytes of gzip tar
 //	stdout: JSON Event lines; result terminates the run.
 //
-// Pi talks to the model proxy over the network with Task.Model.Token. The
-// pod holds no other credential.
+// After the archive, each chat event receives a sequence of ChatReply
+// lines on stdin, ending with Done. Only one request is in flight.
 
 // Task is everything one sandbox run needs besides the source archive.
 type Task struct {
@@ -26,12 +26,10 @@ type Task struct {
 	ArchiveSHA256 string `json:"archive_sha256"`
 }
 
-// Model is pi's provider configuration. BaseURL is the model proxy.
+// Model contains only public settings safe for sandbox tools.
 type Model struct {
-	BaseURL       string `json:"base_url"`
 	API           string `json:"api"` // pi API name, e.g. openai-responses
 	ID            string `json:"id"`
-	Token         string `json:"token"`
 	ContextWindow int    `json:"context_window,omitempty"`
 	MaxTokens     int    `json:"max_tokens,omitempty"`
 	Reasoning     bool   `json:"reasoning,omitempty"`
@@ -40,6 +38,7 @@ type Model struct {
 // Event types. A heartbeat carries nothing; it keeps the attach stream from
 // going idle while pi runs a long command.
 const (
+	EventChat      = "chat"
 	EventLog       = "log"
 	EventHeartbeat = "heartbeat"
 	EventResult    = "result"
@@ -47,8 +46,9 @@ const (
 
 // Event is one stdout line from the sandbox agent.
 type Event struct {
+	Chat     []byte  `json:"chat,omitempty"`
 	Activity string  `json:"activity,omitempty"` // only tool execution starts
-	Type     string  `json:"type"`               // log, heartbeat or result
+	Type     string  `json:"type"`               // chat, log, heartbeat or result
 	Msg      string  `json:"msg,omitempty"`
 	Result   *Result `json:"result,omitempty"`
 }
@@ -73,18 +73,18 @@ const StoppedBudget = "budget"
 type Result struct {
 	Failure   string      `json:"failure,omitempty"`
 	Outcome   string      `json:"outcome"`
-	Summary   string       `json:"summary,omitempty"`  // markdown for the reply comment or PR body
-	Complete  *bool        `json:"complete,omitempty"` // nil means complete for older markers
-	Remaining []Remaining  `json:"remaining,omitempty"`
-	Title     string       `json:"title,omitempty"`   // PR title when changes are published
-	Reason    string       `json:"reason,omitempty"`  // blocked reason
-	Stopped   string       `json:"stopped,omitempty"` // why a done but incomplete run stopped early, such as StoppedBudget
-	Detail    string       `json:"detail,omitempty"`
-	Tests     []string     `json:"tests,omitempty"`
-	Error     string       `json:"error,omitempty"`
-	Changes   []Change     `json:"changes,omitempty"`
-	Rejected  []Rejected   `json:"rejected,omitempty"`
-	Turns     int          `json:"turns,omitempty"`
+	Summary   string      `json:"summary,omitempty"`  // markdown for the reply comment or PR body
+	Complete  *bool       `json:"complete,omitempty"` // nil means complete for older markers
+	Remaining []Remaining `json:"remaining,omitempty"`
+	Title     string      `json:"title,omitempty"`   // PR title when changes are published
+	Reason    string      `json:"reason,omitempty"`  // blocked reason
+	Stopped   string      `json:"stopped,omitempty"` // why a done but incomplete run stopped early, such as StoppedBudget
+	Detail    string      `json:"detail,omitempty"`
+	Tests     []string    `json:"tests,omitempty"`
+	Error     string      `json:"error,omitempty"`
+	Changes   []Change    `json:"changes,omitempty"`
+	Rejected  []Rejected  `json:"rejected,omitempty"`
+	Turns     int         `json:"turns,omitempty"`
 	// ToolCalls counts nonempty tool names on execution start, including failed and terminal tools.
 	ToolCalls map[string]int `json:"tool_calls,omitempty"`
 }

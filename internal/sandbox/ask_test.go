@@ -23,11 +23,11 @@ func TestAskProtocol(t *testing.T) {
 	if _, err := tar.NewReader(gz).Next(); !errors.Is(err, io.EOF) {
 		t.Fatalf("wanted empty archive, got %v", err)
 	}
-	result, err := readAskResult(strings.NewReader("{\"type\":\"heartbeat\"}\n{\"type\":\"result\",\"result\":{\"outcome\":\"done\",\"summary\":\"answer\"}}\n"))
+	result, err := readAskResult(strings.NewReader("{\"type\":\"heartbeat\"}\n{\"type\":\"result\",\"result\":{\"outcome\":\"done\",\"summary\":\"answer\"}}\n"), nil)
 	if err != nil || result.Outcome != OutcomeDone || result.Summary != "answer" {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
-	if _, err := readAskResult(strings.NewReader(`{"type":"result"}`)); err == nil {
+	if _, err := readAskResult(strings.NewReader(`{"type":"result"}`), nil); err == nil {
 		t.Fatal("missing result was accepted")
 	}
 }

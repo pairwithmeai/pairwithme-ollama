@@ -64,7 +64,7 @@ spec:
     matchLabels:
       pairwithme.dev/role: agent
   policyTypes: [Ingress, Egress]
-  {{- if or .Values.sandbox.egress.allowDNS .Values.sandbox.egress.allowHTTPS .Values.sandbox.egress.rules }}
+  {{- if and .Values.sandbox.egress.enabled (or .Values.sandbox.egress.allowDNS .Values.sandbox.egress.allowHTTPS .Values.sandbox.egress.rules) }}
   egress:
     {{- if .Values.sandbox.egress.allowDNS }}
     - to:
@@ -130,7 +130,7 @@ spec:
             {{- if .Values.sandbox.maxTurns }}
             - {{ printf "--sandbox.max-turns=%d" (int .Values.sandbox.maxTurns) | quote }}
             {{- end }}
-            - {{ printf "--ollama.url=%s" (required "ollama.url is required" .Values.ollama.url) | quote }}
+            - --ollama.url-file=/var/run/secrets/pairwithme/endpoint/url
             - {{ printf "--ollama.model=%s" (required "ollama.model is required" .Values.ollama.model) | quote }}
             {{- if .Values.ollama.contextWindow }}
             - {{ printf "--ollama.context-window=%d" (int .Values.ollama.contextWindow) | quote }}
@@ -150,8 +150,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          {{- if or $secretName $ghKeySecretName }}
           volumeMounts:
+            - name: endpoint
+              mountPath: /var/run/secrets/pairwithme/endpoint
+              readOnly: true
             {{- if $secretName }}
             - name: ollama
               mountPath: /var/run/secrets/pairwithme/ollama
@@ -163,6 +165,12 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: endpoint
+          secret:
+            secretName: {{ required "ollama.urlSecretName is required" .Values.ollama.urlSecretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: url, path: url}
         {{- if $secretName }}
         - name: ollama
           secret:
@@ -179,4 +187,3 @@ spec:
             items:
               - {key: private-key.pem, path: private-key.pem}
         {{- end }}
-          {{- end }}
