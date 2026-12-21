@@ -46,7 +46,7 @@ type Client struct {
 }
 
 // Open resolves credentials and builds a client.
-func Open(ctx context.Context, cfg Config, credentialsFile string) (*Client, error) {
+func Open(ctx context.Context, cfg Config, credentialsFile string, repositoryID int64) (*Client, error) {
 	if cfg.AppID <= 0 {
 		return nil, fmt.Errorf("--github.app-id must be positive")
 	}
@@ -57,8 +57,14 @@ func Open(ctx context.Context, cfg Config, credentialsFile string) (*Client, err
 	if c.base == "" {
 		c.base = "https://api.github.com"
 	}
+	u, err := url.Parse(c.base)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(c.base, "#") {
+		return nil, fmt.Errorf("--github.base-url must use HTTPS without credentials, query or fragment")
+	}
+	if repositoryID <= 0 {
+		return nil, fmt.Errorf("repository ID must be positive")
+	}
 	var pem []byte
-	var err error
 	switch {
 	case cfg.PrivateKeyFile != "" && cfg.PrivateKeySecret != "":
 		return nil, fmt.Errorf("choose exactly one of --github.private-key-file and --github.private-key-secret")
@@ -72,7 +78,7 @@ func Open(ctx context.Context, cfg Config, credentialsFile string) (*Client, err
 	if err != nil {
 		return nil, err
 	}
-	if c.apps, err = newAppTokens(cfg.AppID, pem); err != nil {
+	if c.apps, err = newAppTokens(cfg.AppID, repositoryID, pem); err != nil {
 		return nil, err
 	}
 	c.apps.base = c.base

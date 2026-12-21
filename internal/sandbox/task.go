@@ -3,8 +3,8 @@ package sandbox
 // The worker and cmd/sandbox-agent speak a one-shot protocol over the pod's
 // attached stdin and stdout:
 //
-//	stdin:  one JSON Task line, then exactly Task.ArchiveSize bytes of gzip tar
-//	stdout: JSON Event lines; result terminates the run.
+//	stdin:  32-byte event key, one JSON Task line, then exactly Task.ArchiveSize bytes of gzip tar
+//	stdout: encrypted Event lines; result terminates the run.
 //
 // After the archive, each chat event receives a sequence of ChatReply
 // lines on stdin, ending with Done. Only one request is in flight.

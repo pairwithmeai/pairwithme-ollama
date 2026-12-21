@@ -2,9 +2,12 @@ package github
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -37,14 +40,14 @@ func NewWithToken(base string, installationID int64, token string) *Client {
 
 func TestOpenRequiresAppCredentials(t *testing.T) {
 	for _, id := range []int64{0, -1} {
-		if _, err := Open(context.Background(), Config{AppID: id, PrivateKeyFile: "nonexistent.pem"}, ""); err == nil || !strings.Contains(err.Error(), "--github.app-id") {
+		if _, err := Open(context.Background(), Config{AppID: id, PrivateKeyFile: "nonexistent.pem"}, "", 123); err == nil || !strings.Contains(err.Error(), "--github.app-id") {
 			t.Fatalf("App ID %d: %v", id, err)
 		}
 	}
-	if _, err := Open(context.Background(), Config{AppID: 123}, ""); err == nil || !strings.Contains(err.Error(), "--github.private-key-file") || !strings.Contains(err.Error(), "--github.private-key-secret") {
+	if _, err := Open(context.Background(), Config{AppID: 123}, "", 123); err == nil || !strings.Contains(err.Error(), "--github.private-key-file") || !strings.Contains(err.Error(), "--github.private-key-secret") {
 		t.Fatalf("missing key: %v", err)
 	}
-	if _, err := Open(context.Background(), Config{AppID: 123, PrivateKeyFile: "a.pem", PrivateKeySecret: "projects/p/secrets/s/versions/latest"}, ""); err == nil || !strings.Contains(err.Error(), "choose exactly one") {
+	if _, err := Open(context.Background(), Config{AppID: 123, PrivateKeyFile: "a.pem", PrivateKeySecret: "projects/p/secrets/s/versions/latest"}, "", 123); err == nil || !strings.Contains(err.Error(), "choose exactly one") {
 		t.Fatalf("both keys: %v", err)
 	}
 }
@@ -115,5 +118,34 @@ func TestTruncate(t *testing.T) {
 	got := Truncate(long, 40)
 	if len(got) > 40 || !strings.HasSuffix(got, "_(truncated)_") {
 		t.Fatalf("bad truncation len=%d got=%q", len(got), got)
+	}
+}
+
+func TestInstallationScope(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		want := map[string]any{"repository_ids": []any{float64(42)}, "permissions": map[string]any{"issues": "write"}}
+		if !reflect.DeepEqual(body, want) || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("incorrect token scope")
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]any{"token": "test", "expires_at": time.Now().Add(time.Hour)})
+	}))
+	defer srv.Close()
+	app := &appTokens{appID: 1, repositoryID: 42, key: key, http: srv.Client(), base: srv.URL, now: time.Now}
+	if _, _, err := app.mint(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{"http://example.com", "https://user@example.com", "https://example.com?q=1"} {
+		if _, err := Open(t.Context(), Config{AppID: 1, BaseURL: base}, "", 42); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+			t.Errorf("invalid GitHub URL accepted: %s", base)
+		}
 	}
 }

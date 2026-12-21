@@ -151,6 +151,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           volumeMounts:
+            - name: commands
+              mountPath: /var/run/secrets/pairwithme/commands
+              readOnly: true
             - name: endpoint
               mountPath: /var/run/secrets/pairwithme/endpoint
               readOnly: true
@@ -165,6 +168,12 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: commands
+          secret:
+            secretName: {{ required "commandKeySecretName is required" .Values.commandKeySecretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: key, path: key}
         - name: endpoint
           secret:
             secretName: {{ required "ollama.urlSecretName is required" .Values.ollama.urlSecretName | quote }}

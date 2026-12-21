@@ -6,7 +6,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
-	"strings"
+
 	"testing"
 )
 
@@ -23,11 +23,31 @@ func TestAskProtocol(t *testing.T) {
 	if _, err := tar.NewReader(gz).Next(); !errors.Is(err, io.EOF) {
 		t.Fatalf("wanted empty archive, got %v", err)
 	}
-	result, err := readAskResult(strings.NewReader("{\"type\":\"heartbeat\"}\n{\"type\":\"result\",\"result\":{\"outcome\":\"done\",\"summary\":\"answer\"}}\n"), nil)
-	if err != nil || result.Outcome != OutcomeDone || result.Summary != "answer" {
-		t.Fatalf("result = %+v, err = %v", result, err)
+	var wire bytes.Buffer
+	reader, err := StartEvents(&wire)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := readAskResult(strings.NewReader(`{"type":"result"}`), nil); err == nil {
-		t.Fatal("missing result was accepted")
+	writer, err := AcceptEvents(&wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []Event{{Type: EventHeartbeat}, {Type: EventResult, Result: &Result{Outcome: OutcomeDone, Summary: "private-answer"}}} {
+		if err := writer.WriteEvent(&wire, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if bytes.Contains(wire.Bytes(), []byte("private-answer")) {
+		t.Fatal("plaintext in logs")
+	}
+	replay := bytes.Clone(wire.Bytes())
+	result, err := readAskResult(&wire, reader, nil)
+	if err != nil || result.Summary != "private-answer" {
+		t.Fatalf("result: %v %v", result, err)
+	}
+	for _, bad := range [][]byte{replay, []byte(`{"type":"result"}`), []byte(`"YQ=="`)} {
+		if _, err := readAskResult(bytes.NewReader(bad), reader, nil); err == nil {
+			t.Fatal("invalid event accepted")
+		}
 	}
 }

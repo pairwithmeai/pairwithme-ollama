@@ -186,7 +186,11 @@ func TestRunBindFailureAndValidation(t *testing.T) {
 	if err := os.WriteFile(path, []byte("test-secret"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	svc := New(Config{Server: ServerConfig{Host: "127.0.0.1", Port: addr.Port, ShutdownTimeout: time.Second, PublishTimeout: time.Second}, GitHub: GitHubConfig{WebhookSecretFile: path}})
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{CommandKeyFile: key, Server: ServerConfig{Host: "127.0.0.1", Port: addr.Port, ShutdownTimeout: time.Second, PublishTimeout: time.Second}, GitHub: GitHubConfig{WebhookSecretFile: path}})
 	closed := false
 	svc.openPublish = func(context.Context, string, string) (messaging.Publisher, error) {
 		return fakePublisher{closed: &closed}, nil

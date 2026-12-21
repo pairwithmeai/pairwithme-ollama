@@ -312,7 +312,7 @@ func runPi(ctx context.Context, cfg Config, p *procs, args []string, runID, prom
 	}
 	defer stdout.Close()
 	cmd.Stdout = stdoutWriter
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = io.Discard // Pi diagnostics may include prompt or provider data.
 	wait, err := p.start(cmd)
 	_ = stdoutWriter.Close()
 	if err != nil {

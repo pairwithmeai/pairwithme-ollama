@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 	"github.com/jbrisbin/pairwithme/internal/events"
@@ -16,6 +18,8 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/queue"
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
 )
+
+var deliveryIDPattern = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
 
 const ResultType = "ai.pairwithme.sandbox.ask.completed.v1"
 
@@ -49,7 +53,7 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		return
 	}
 	d, err := events.DecodeGitHubCommand(event)
-	if err != nil || d.Command != events.Ask || d.Repository.ID != c.RepositoryID || !slices.Contains(c.SenderIDs, d.SenderUserID) || strings.TrimSpace(d.Comment.Body) == "" || len(d.Comment.Body) > 64<<10 {
+	if err != nil || !deliveryIDPattern.MatchString(d.DeliveryID) || d.Command != events.Ask || d.Repository.ID != c.RepositoryID || !slices.Contains(c.SenderIDs, d.SenderUserID) || strings.TrimSpace(d.Comment.Body) == "" || len(d.Comment.Body) > 64<<10 {
 		message.Ack()
 		return
 	}
@@ -120,15 +124,20 @@ func stripMarkerLine(body string) string {
 }
 
 func buildAskPrompt(issue github.Issue, comments []github.Comment, currentCommentID int64, question string) string {
-	kind := "Issue"
-	if issue.PullRequest != nil {
-		kind = "Pull request"
+	// Keep untrusted thread text in JSON string values so it cannot add fields.
+	type quote struct {
+		Author string `json:"author"`
+		Text   string `json:"text"`
 	}
-	head := fmt.Sprintf("# %s #%d: %s\n\nOpened by @%s. State: %s.\n\n%s\n",
-		kind, issue.Number, issue.Title, issue.User.Login, issue.State, strings.TrimSpace(issue.Body))
-
-	var parts []string
-	size := len(head)
+	thread := struct {
+		Number      int64   `json:"number"`
+		PullRequest bool    `json:"pull_request"`
+		Title       string  `json:"title"`
+		State       string  `json:"state"`
+		Opening     quote   `json:"opening"`
+		Comments    []quote `json:"comments"`
+	}{Number: issue.Number, PullRequest: issue.PullRequest != nil, Title: github.Truncate(issue.Title, 512), State: issue.State, Opening: quote{issue.User.Login, github.Truncate(issue.Body, maxThreadBytes/2)}}
+	remaining := maxThreadBytes - len(thread.Title) - len(thread.Opening.Text)
 	for i := len(comments) - 1; i >= 0; i-- {
 		cm := comments[i]
 		if cm.ID == currentCommentID {
@@ -138,23 +147,32 @@ func buildAskPrompt(issue github.Issue, comments []github.Comment, currentCommen
 		if body == "" {
 			continue
 		}
-		part := fmt.Sprintf("\n---\n\n## @%s (%s)\n\n%s\n", cm.User.Login, cm.CreatedAt.UTC().Format(time.RFC3339), body)
-		if size+len(part) > maxThreadBytes {
-			parts = append(parts, "\n---\n\n_(older comments omitted)_\n")
+		if len(body) > remaining {
 			break
 		}
-		size += len(part)
-		parts = append(parts, part)
+		remaining -= len(body)
+		thread.Comments = append(thread.Comments, quote{cm.User.Login, body})
 	}
+	slices.Reverse(thread.Comments)
+	data, _ := json.Marshal(map[string]any{"thread": thread, "request": strings.TrimSpace(question)})
+	return string(data)
+}
 
-	var b strings.Builder
-	b.WriteString(head)
-	for i := len(parts) - 1; i >= 0; i-- {
-		b.WriteString(parts[i])
-	}
-	b.WriteString("\n---\n\n## Current Request\n\n")
-	b.WriteString(strings.TrimSpace(question))
-	return b.String()
+// Render untrusted model output as a bounded literal block. Normalize line
+// breaks before indentation and neutralize mentions even outside Markdown.
+func literalReply(body string) string {
+	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
+	body = strings.Map(func(r rune) rune {
+		if r == '@' {
+			return '＠'
+		}
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control)) {
+			return -1
+		}
+		return r
+	}, body)
+	body = github.Truncate(body, 12<<10)
+	return "    " + strings.ReplaceAll(body, "\n", "\n    ")
 }
 
 func formatGitHubReply(deliveryID string, result sandbox.Result) string {
@@ -185,7 +203,7 @@ func formatGitHubReply(deliveryID string, result sandbox.Result) string {
 			body = "Unable to complete this request."
 		}
 	}
-	return resultMarkerPrefix(deliveryID) + "\n" + body
+	return resultMarkerPrefix(deliveryID) + "\n\n" + literalReply(body)
 }
 
 func (c Consumer) publishResult(ctx context.Context, d events.GitHubCommandDetected, result sandbox.Result) error {

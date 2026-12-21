@@ -74,6 +74,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            - name: commands
+              mountPath: /var/run/secrets/pairwithme/commands
+              readOnly: true
             - name: github
               mountPath: /var/run/secrets/pairwithme/github
               readOnly: true
@@ -83,6 +86,12 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: commands
+          secret:
+            secretName: {{ required "commandKeySecretName is required" .Values.commandKeySecretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: key, path: key}
         - name: github
           secret:
             secretName: {{ required "webhookSecret.name is required" .Values.webhookSecret.name | quote }}

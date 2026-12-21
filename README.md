@@ -29,9 +29,9 @@ pairwithme worker (Deployment in `pairwithme` namespace)
 
 - **`pairwithme webhook`** ([cmd/webhook/](cmd/webhook/webhook.go)): Stateless HTTP server (`POST /webhook`, `GET /healthz`). Verifies `X-Hub-Signature-256`, ignores bot result comments (`<!-- pairwithme-result:... -->`) to prevent reply loops, and publishes structured CloudEvents to Pub/Sub.
 - **`pairwithme worker`** ([cmd/worker/](cmd/worker/worker.go)): Subscribes to Pub/Sub, enforces repository (`--repository-id`) and user (`--sender-ids`) allowlists, fetches thread context via GitHub App installation tokens, creates and attaches to sandbox pods over the Kubernetes API, posts the answer back to GitHub, and acknowledges the Pub/Sub message only after the reply is published.
-- **`sandbox-agent`** ([cmd/sandbox-agent/](cmd/sandbox-agent/main.go)): Runs inside short-lived pods using `runtimeClassName: gvisor`, `runAsNonRoot: true` (`65532:65532`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`, and a writable `/work` `emptyDir`. It drives the pinned `pi` CLI (`@earendil-works/pi-coding-agent`) with only `done` and `blocked` tools enabled.
+- **`sandbox-agent`** ([cmd/sandbox-agent/](cmd/sandbox-agent/main.go)): Runs inside short-lived pods using `runtimeClassName: gvisor`, `runAsNonRoot: true` (`65532:65532`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`, and a writable `/work` `emptyDir`. It drives the pinned `pi` CLI (`@earendil-works/pi-coding-agent`) with only `done` and `blocked` tools enabled. The prompt separates quoted thread data from the request. The worker renders generated answers and blocked messages as bounded literal text with mentions disabled.
 - **Namespace & Network Isolation**: The Helm chart requires the sandbox namespace (`pairwithme-sandbox`) to be separate from the worker namespace (`pairwithme`). Sandbox pods carry no Kubernetes or GCP credentials and are governed by a `NetworkPolicy` that denies all ingress and egress by default unless explicitly enabled via `sandbox.egress.enabled` and explicit rules.
-- **Ollama Endpoint**: Only the worker receives the tunnel URL and bearer token. Pi uses a loopback endpoint that relays chat completions over Kubernetes attach. Ollama stays bound to your local machine or private network behind an authenticated HTTPS tunnel/gateway (such as ngrok) that validates `Authorization: Bearer <token>` and exposes `/v1/chat/completions`.
+- **Ollama Endpoint**: Only the worker receives the tunnel URL and bearer token. Each run uses a fresh key sent on attach stdin to encrypt sandbox stdout. Pi uses a loopback endpoint that relays chat completions over Kubernetes attach. Ollama stays bound to your local machine or private network behind an authenticated HTTPS tunnel/gateway (such as ngrok) that validates `Authorization: Bearer <token>` and exposes `/v1/chat/completions`.
 
 ## Prerequisites
 
@@ -67,6 +67,14 @@ Create separate namespaces for the control plane (`pairwithme`) and ephemeral sa
 kubectl create namespace pairwithme
 kubectl create namespace pairwithme-sandbox
 ```
+
+Generate a dedicated 32-byte command authentication key once per webhook and worker pair. Mount the same Secret in both charts using `commandKeySecretName`. Keep this key separate from GitHub and tunnel credentials. The worker verifies the HMAC on the exact Pub/Sub event before parsing it. The sandbox never receives this key.
+
+```sh
+openssl rand 32 | kubectl -n pairwithme create secret generic pairwithme-command-key --from-file=key=/dev/stdin
+```
+
+For upgrades, deploy the signing webhook first and drain outstanding unsigned messages before switching the worker and sandbox together. Unsigned or invalid messages are acknowledged and ignored. Coordinate key rotation across both releases. Keep topic publishing restricted to the intended identity and retain separate result and command topics.
 
 Create the GitHub webhook signing secret in the `pairwithme` namespace:
 

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -21,11 +22,12 @@ import (
 // appTokens mints and caches GitHub App installation tokens. Tokens stay in
 // memory. A failed refresh keeps an unexpired token. Drop forgets one installation.
 type appTokens struct {
-	appID int64
-	key   *rsa.PrivateKey
-	http  *http.Client
-	base  string
-	now   func() time.Time
+	appID        int64
+	repositoryID int64 // immutable per client, including its token cache
+	key          *rsa.PrivateKey
+	http         *http.Client
+	base         string
+	now          func() time.Time
 
 	mu       sync.Mutex
 	cache    map[int64]cachedInstallationToken
@@ -56,7 +58,7 @@ func parseAppKey(raw []byte) (*rsa.PrivateKey, error) {
 	return key, nil
 }
 
-func newAppTokens(appID int64, raw []byte) (*appTokens, error) {
+func newAppTokens(appID, repositoryID int64, raw []byte) (*appTokens, error) {
 	if appID <= 0 {
 		return nil, fmt.Errorf("--github.app-id must be positive")
 	}
@@ -65,13 +67,14 @@ func newAppTokens(appID int64, raw []byte) (*appTokens, error) {
 		return nil, err
 	}
 	tokens := &appTokens{
-		appID:    appID,
-		key:      key,
-		http:     &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		base:     "https://api.github.com",
-		now:      time.Now,
-		cache:    map[int64]cachedInstallationToken{},
-		inflight: make(map[int64]chan struct{}),
+		appID:        appID,
+		repositoryID: repositoryID,
+		key:          key,
+		http:         &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		base:         "https://api.github.com",
+		now:          time.Now,
+		cache:        map[int64]cachedInstallationToken{},
+		inflight:     make(map[int64]chan struct{}),
 	}
 	return tokens, nil
 }
@@ -137,14 +140,23 @@ func (a *appTokens) Drop(installationID int64) {
 }
 
 func (a *appTokens) mint(ctx context.Context, installationID int64) (string, time.Time, error) {
+	if a.repositoryID <= 0 {
+		return "", time.Time{}, &Error{Kind: "repository_required"}
+	}
+	// All calls use the issues API, including PR conversation comments.
+	scope, err := json.Marshal(map[string]any{"repository_ids": []int64{a.repositoryID}, "permissions": map[string]string{"issues": "write"}})
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	jwt, err := a.signJWT(a.now())
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", bytes.NewReader(scope))
 	if err != nil {
 		return "", time.Time{}, &Error{Kind: "app_token_request"}
 	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+jwt)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")

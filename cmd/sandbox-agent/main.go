@@ -1,20 +1,20 @@
 // Command sandbox-agent is the entrypoint of a language sandbox pod. It runs
 // one task and exits:
 //
-//  1. read a sandbox.Task line and the source archive from stdin;
+//  1. read the event key, a sandbox.Task line and the source archive from stdin;
 //  2. unpack the archive into /work/repo and commit it as the local base;
 //  3. run pi in RPC mode against the model proxy named in the task;
-//  4. write a sandbox.Event result line to stdout, with the changed tree
+//  4. write an encrypted sandbox.Event result line to stdout, with the changed tree
 //     when the task asks for it.
 //
-// Stderr is reserved for diagnostics outside the protocol: pi's own stderr,
+// Stderr is reserved for diagnostics outside the protocol:
 // panics, and startup errors before task processing.
 package main
 
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+
 	"flag"
 	"os"
 	"os/signal"
@@ -49,13 +49,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	out := &eventWriter{w: bufio.NewWriter(os.Stdout)}
+	in := bufio.NewReaderSize(os.Stdin, 1<<20)
+	events, err := sandbox.AcceptEvents(in)
+	if err != nil {
+		os.Exit(1)
+	}
+	out := &eventWriter{w: bufio.NewWriter(os.Stdout), events: events}
 	cfg.SendChat = func(body []byte) { out.write(sandbox.Event{Type: sandbox.EventChat, Chat: body}) }
 	stopBeat := out.heartbeat(heartbeatEvery)
 	cfg.ToolLog = func(msg, activity string) {
 		out.write(sandbox.Event{Type: sandbox.EventLog, Msg: msg, Activity: activity})
 	}
-	result := execute(ctx, cfg, bufio.NewReaderSize(os.Stdin, 1<<20), func(msg string) {
+	result := execute(ctx, cfg, in, func(msg string) {
 		out.write(sandbox.Event{Type: sandbox.EventLog, Msg: msg})
 	})
 	stopBeat()
@@ -69,19 +74,20 @@ const heartbeatEvery = 30 * time.Second
 
 // eventWriter serializes event lines from the run and the heartbeat.
 type eventWriter struct {
-	mu sync.Mutex
-	w  *bufio.Writer
+	events *sandbox.EventStream
+	mu     sync.Mutex
+	w      *bufio.Writer
 }
 
 func (e *eventWriter) write(ev sandbox.Event) {
-	b, err := json.Marshal(ev)
-	if err != nil {
-		return
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	_, _ = e.w.Write(append(b, '\n'))
-	_ = e.w.Flush()
+	if err := e.events.WriteEvent(e.w, ev); err != nil {
+		os.Exit(1)
+	}
+	if err := e.w.Flush(); err != nil {
+		os.Exit(1)
+	}
 }
 
 // heartbeat writes a heartbeat event every interval until the returned

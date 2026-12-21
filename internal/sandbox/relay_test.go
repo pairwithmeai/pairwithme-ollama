@@ -29,10 +29,11 @@ func TestRelayBoundary(t *testing.T) {
 	var replies, events bytes.Buffer
 	chat := endpoint.relay(t.Context(), &replies, 1)
 	body := []byte(`{"messages":[],"tools":[],"url":"http://other","model":"other","max_tokens":99999,"stream":false}`)
-	enc := json.NewEncoder(&events)
-	enc.Encode(Event{Type: EventChat, Chat: body})
-	enc.Encode(Event{Type: EventResult, Result: &Result{Outcome: OutcomeDone}})
-	if _, err := readAskResult(&events, chat); err != nil {
+	reader, _ := StartEvents(&events)
+	writer, _ := AcceptEvents(&events)
+	writer.WriteEvent(&events, Event{Type: EventChat, Chat: body})
+	writer.WriteEvent(&events, Event{Type: EventResult, Result: &Result{Outcome: OutcomeDone}})
+	if _, err := readAskResult(&events, reader, chat); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(replies.String(), "hello") || !strings.Contains(replies.String(), `"done":true`) {

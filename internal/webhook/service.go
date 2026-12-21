@@ -15,12 +15,14 @@ import (
 
 	"github.com/jbrisbin/pairwithme/internal/events"
 	"github.com/jbrisbin/pairwithme/internal/messaging"
+	"github.com/jbrisbin/pairwithme/internal/queue"
 )
 
 type Config struct {
-	Server ServerConfig
-	GitHub GitHubConfig `config:"github"`
-	PubSub struct {
+	CommandKeyFile string `config:"command-key-file" default:"/var/run/secrets/pairwithme/commands/key" usage:"File with a dedicated 32-byte command authentication key"`
+	Server         ServerConfig
+	GitHub         GitHubConfig `config:"github"`
+	PubSub         struct {
 		Topic string `required:"true" usage:"Pub/Sub topic ID or full resource name that the worker subscribes to"`
 	} `config:"pubsub"`
 	GCP struct {
@@ -81,6 +83,10 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	auth, err := queue.LoadAuthenticator(s.cfg.CommandKeyFile)
+	if err != nil {
+		return err
+	}
 	publisher, err := s.openPublish(ctx, s.cfg.GCP.Project, s.cfg.GCP.CredentialsFile)
 	if err != nil {
 		return err
@@ -88,6 +94,10 @@ func (s *Service) Run(ctx context.Context) error {
 	defer publisher.Close()
 	topic := s.cfg.PubSub.Topic
 	publish := func(ctx context.Context, data []byte, attrs map[string]string) error {
+		if attrs == nil {
+			attrs = make(map[string]string)
+		}
+		attrs[queue.SignatureAttribute] = auth.Signature(data)
 		_, err := publisher.Publish(ctx, topic, data, attrs)
 		return err
 	}

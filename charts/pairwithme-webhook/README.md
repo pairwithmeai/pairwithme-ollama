@@ -5,6 +5,7 @@ This chart installs the GitHub webhook Deployment and Service, with optional ser
 ## Before deploying
 
 - Use the existing Pub/Sub topic that the worker subscribes to. Grant the webhook's Google identity `roles/pubsub.publisher` on that topic. On GKE, use Workload Identity Federation. You can reuse an existing Kubernetes service account with `serviceAccount.create=false` and `serviceAccount.name`, or set `serviceAccount.annotations` if linking a new account to a Google service account. Configure the corresponding IAM binding outside this chart.
+- Create the [shared command key](../../README.md#1-create-namespaces-and-secrets) before installation. Set `commandKeySecretName` to the same Secret as the worker. The file at `--command-key-file` must contain exactly 32 random bytes. Upgrade the webhook before enabling verification on the worker.
 - Keep the GitHub webhook signing secret in a Kubernetes Secret in the release namespace. The chart mounts the exact bytes as a file. It does not need the GitHub App private key.
 - Ensure the nodes can pull the image. Build for the node architecture (`linux/amd64` on x86 nodes, `linux/arm64` on Arm nodes).
 
@@ -37,7 +38,7 @@ Point your HTTPS frontend at the Service `pairwithme-receiver-webhook` (port `80
 
 ## If the existing GKE release already serves GitHub
 
-The lowest-risk cutover is **an in-place webhook update in the existing release**, rather than installing a second chart with the same hostname or IP. Build and push the image from this repo, then update the webhook branch of `pairwithme-server/charts/pairwithme/templates/deployments.yaml` to use its own image reference and run `/pairwithme webhook`. Do not pass the old `serve` prefix, `--log.*`, or `--tracing.*` flags to this image. Keep the existing secret mount, Pub/Sub flags, service account, and probes. Leave the worker and proxy images and arguments unchanged. This keeps the existing GKE Ingress, TLS, and DNS in place; no second Helm release is required.
+The lowest-risk cutover is **an in-place webhook update in the existing release**, rather than installing a second chart with the same hostname or IP. Build and push the image from this repo, then update the webhook branch of `pairwithme-server/charts/pairwithme/templates/deployments.yaml` to use its own image reference and run `/pairwithme webhook`. Do not pass the old `serve` prefix, `--log.*`, or `--tracing.*` flags to this image. Add the command key mount at `/var/run/secrets/pairwithme/commands/key`. Keep the existing secret mount, Pub/Sub flags, service account, and probes. Leave the worker and proxy images and arguments unchanged. This keeps the existing GKE Ingress, TLS, and DNS in place; no second Helm release is required.
 
 If you want to split Helm ownership instead, install this chart in the existing Ingress's namespace with `ingress.enabled=false` and `service.sharedGkeIngress=true`. The latter provisions the pod NEG and a `/healthz` BackendConfig for the new Service without creating an Ingress. Update only the existing Ingress's `/webhook` backend in its owning chart. Do not blindly disable the webhook in the old chart: that can change or remove its shared Ingress. See the [pairwithme-dev cutover guide](../pairwithme-dev/README.md).
 

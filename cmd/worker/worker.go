@@ -15,6 +15,7 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/config"
 	"github.com/jbrisbin/pairwithme/internal/github"
 	"github.com/jbrisbin/pairwithme/internal/messaging"
+	"github.com/jbrisbin/pairwithme/internal/queue"
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
 	"github.com/jbrisbin/pairwithme/internal/secrets"
 	"github.com/jbrisbin/pairwithme/internal/worker"
@@ -22,8 +23,9 @@ import (
 )
 
 type options struct {
-	BaseURL string `config:"-"`
-	GCP     struct {
+	CommandKeyFile string `config:"command-key-file" default:"/var/run/secrets/pairwithme/commands/key" usage:"File with a dedicated 32-byte command authentication key"`
+	BaseURL        string `config:"-"`
+	GCP            struct {
 		Project         string `required:"true" usage:"Google Cloud project for Pub/Sub"`
 		CredentialsFile string `usage:"Google credential JSON file; omit for Application Default Credentials"`
 	} `config:"gcp"`
@@ -176,11 +178,15 @@ func ollamaBaseURL(raw string) (string, error) {
 }
 
 func serve(ctx context.Context, o options, senderIDs []int64) error {
+	auth, err := queue.LoadAuthenticator(o.CommandKeyFile)
+	if err != nil {
+		return err
+	}
 	token, err := loadToken(ctx, o.Ollama.TokenSecret, o.Ollama.TokenFile, o.GCP.CredentialsFile)
 	if err != nil {
 		return err
 	}
-	gh, err := github.Open(ctx, o.GitHub, o.GCP.CredentialsFile)
+	gh, err := github.Open(ctx, o.GitHub, o.GCP.CredentialsFile, o.RepositoryID)
 	if err != nil {
 		return err
 	}
@@ -220,5 +226,5 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		},
 		Publish: publish,
 	}
-	return receiver.Receive(ctx, consumer.Handle)
+	return receiver.Receive(ctx, auth.Require(consumer.Handle))
 }

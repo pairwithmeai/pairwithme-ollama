@@ -5,5 +5,9 @@
   "description": "Pinned pi CLI for the sandbox images. Installed with npm ci --ignore-scripts into /opt/pi.",
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0"
+  },
+  "overrides": {
+    "semver": "7.8.6",
+    "minimatch": "11.0.10"
   }
 }

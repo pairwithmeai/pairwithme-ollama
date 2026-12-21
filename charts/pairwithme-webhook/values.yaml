@@ -1,3 +1,4 @@
+commandKeySecretName: pairwithme-command-key # existing Secret, key "key", shared by the two releases
 replicaCount: 1
 
 image:
