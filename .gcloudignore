@@ -1,0 +1,22 @@
+# Files kept out of the source tarball `gcloud builds submit` uploads.
+# Mirrors .dockerignore so local secrets and build artifacts never reach the Cloud Build bucket.
+.git
+.gitignore
+.gcloudignore
+.github
+.agents
+.codex
+.amp
+.env
+.env.*
+**/*.pem
+**/*.key
+**/credentials*.json
+.secrets/
+.DS_Store
+bin/
+charts
+docs
+testdata
+.claude
+.pi
