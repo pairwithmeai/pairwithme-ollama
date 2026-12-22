@@ -23,7 +23,7 @@ sandbox:
 ollama:
   urlSecretName: "" # existing Kubernetes Secret with key url
   model: ""
-  contextWindow: 262144
+  contextWindow: 50000
   maxTokens: 2048
   tokenSecret: "" # Secret Manager version: projects/PROJECT/secrets/SECRET/versions/VERSION
   secretName: "" # alternative: Kubernetes Secret in release namespace, key token

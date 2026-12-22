@@ -43,7 +43,7 @@ type options struct {
 	Ollama struct {
 		URLFile       string `config:"url-file" required:"true" usage:"File containing the Ollama HTTPS tunnel URL"`
 		Model         string `required:"true" usage:"Exact Ollama model tag"`
-		ContextWindow int    `config:"context-window" default:"262144" usage:"Model context window size"`
+		ContextWindow int    `config:"context-window" default:"50000" usage:"Model context window size"`
 		MaxTokens     int    `config:"max-tokens" default:"2048" usage:"Maximum tokens per model response"`
 		TokenSecret   string `usage:"Secret Manager version resource containing the tunnel bearer token"`
 		TokenFile     string `usage:"File containing the tunnel bearer token (alternative to --ollama.token-secret)"`

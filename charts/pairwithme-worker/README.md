@@ -54,7 +54,7 @@ sandbox:
 ollama:
   urlSecretName: example-model-endpoint
   model: YOUR_TOOL_CAPABLE_MODEL_TAG
-  contextWindow: 262144
+  contextWindow: 50000
   maxTokens: 2048
   tokenSecret: projects/PROJECT_ID/secrets/OLLAMA_TUNNEL_TOKEN/versions/latest
 ```
