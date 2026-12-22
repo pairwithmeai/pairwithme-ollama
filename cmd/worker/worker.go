@@ -38,12 +38,12 @@ type options struct {
 		Namespace string        `default:"pairwithme-sandbox" usage:"Dedicated gVisor sandbox namespace"`
 		Image     string        `required:"true" usage:"Sandbox image reference; use an immutable tag or digest"`
 		Timeout   time.Duration `default:"10m" usage:"Maximum model task runtime, excluding pod startup"`
-		MaxTurns  int           `config:"max-turns" default:"4" usage:"Maximum model turns per request"`
+		MaxTurns  int           `config:"max-turns" default:"20" usage:"Maximum model turns per request"`
 	}
 	Ollama struct {
 		URLFile       string `config:"url-file" required:"true" usage:"File containing the Ollama HTTPS tunnel URL"`
 		Model         string `required:"true" usage:"Exact Ollama model tag"`
-		ContextWindow int    `config:"context-window" default:"8192" usage:"Model context window size"`
+		ContextWindow int    `config:"context-window" default:"262144" usage:"Model context window size"`
 		MaxTokens     int    `config:"max-tokens" default:"2048" usage:"Maximum tokens per model response"`
 		TokenSecret   string `usage:"Secret Manager version resource containing the tunnel bearer token"`
 		TokenFile     string `usage:"File containing the tunnel bearer token (alternative to --ollama.token-secret)"`

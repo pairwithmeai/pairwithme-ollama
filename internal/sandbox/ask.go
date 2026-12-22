@@ -21,7 +21,7 @@ import (
 // Kubernetes credentials, persistent volume, or cloud credentials are passed in.
 func (c *Client) Ask(ctx context.Context, image, id, prompt string, endpoint Endpoint, timeout time.Duration, maxTurns int) (Result, error) {
 	if maxTurns <= 0 {
-		maxTurns = 4
+		maxTurns = 20
 	}
 	archive, err := emptyArchive()
 	if err != nil {

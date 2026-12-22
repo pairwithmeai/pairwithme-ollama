@@ -141,11 +141,11 @@ github:
 sandbox:
   namespace: pairwithme-sandbox
   image: REGISTRY/REPOSITORY/pairwithme-sandbox:VERSION
-  maxTurns: 4
+  maxTurns: 20
 ollama:
   urlSecretName: example-model-endpoint
   model: YOUR_TOOL_CAPABLE_MODEL_TAG
-  contextWindow: 8192
+  contextWindow: 262144
   maxTokens: 2048
   tokenSecret: projects/PROJECT_ID/secrets/OLLAMA_TUNNEL_TOKEN/versions/latest
   # Or use the Kubernetes Secret created above instead of tokenSecret:
