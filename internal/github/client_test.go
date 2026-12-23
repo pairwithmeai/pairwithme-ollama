@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -107,6 +108,38 @@ func TestIssueCommentsAndCreateComment(t *testing.T) {
 	}
 	if id != 99 || createdBody != "hello" {
 		t.Fatalf("id=%d body=%q", id, createdBody)
+	}
+}
+
+func TestRecentCommentsPaginatesAtTail(t *testing.T) {
+	var pages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/app/issues/42/comments" || r.Header.Get("Authorization") != "Bearer tok" || r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		page := r.URL.Query().Get("page")
+		pages = append(pages, page)
+		var comments []Comment
+		switch page {
+		case "4":
+			comments = []Comment{{ID: 301, HTMLURL: "https://github.com/acme/app/issues/42#issuecomment-301"}, {ID: 302}}
+		case "3":
+			for id := int64(201); id <= 300; id++ {
+				comments = append(comments, Comment{ID: id, HTMLURL: fmt.Sprintf("https://github.com/acme/app/issues/42#issuecomment-%d", id)})
+			}
+		default:
+			t.Errorf("unexpected page %s", page)
+		}
+		_ = json.NewEncoder(w).Encode(comments)
+	}))
+	defer srv.Close()
+	c := NewWithToken(srv.URL, 7, "tok")
+	comments, err := c.RecentComments(t.Context(), 7, "acme/app", 42, 302, 4)
+	if err != nil || len(comments) != 4 || comments[0].ID != 299 || comments[2].HTMLURL != "https://github.com/acme/app/issues/42#issuecomment-301" || comments[3].ID != 302 {
+		t.Fatalf("unexpected tail: %+v, err=%v", comments, err)
+	}
+	if !reflect.DeepEqual(pages, []string{"4", "3"}) {
+		t.Fatalf("unexpected pages: %v", pages)
 	}
 }
 

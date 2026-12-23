@@ -3,6 +3,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -211,18 +212,25 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		return err
 	}
 	defer receiver.Close()
+	endpoint := sandbox.Endpoint{Model: sandbox.Model{
+		API:           "openai-completions",
+		ID:            o.Ollama.Model,
+		ContextWindow: o.Ollama.ContextWindow,
+		MaxTokens:     o.Ollama.MaxTokens,
+	}, BaseURL: o.BaseURL, Token: token}
 	consumer := worker.Consumer{
 		RepositoryID: o.RepositoryID,
 		SenderIDs:    senderIDs,
 		GitHub:       gh,
 		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
-			model := sandbox.Model{
-				API:           "openai-completions",
-				ID:            o.Ollama.Model,
-				ContextWindow: o.Ollama.ContextWindow,
-				MaxTokens:     o.Ollama.MaxTokens,
+			return client.Ask(ctx, o.Sandbox.Image, id, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+		},
+		Spec: func(ctx context.Context, id string, input worker.SpecInput) (sandbox.Result, error) {
+			prompt, err := json.Marshal(input)
+			if err != nil {
+				return sandbox.Result{}, fmt.Errorf("encode spec input: %w", err)
 			}
-			return client.Ask(ctx, o.Sandbox.Image, id, question, sandbox.Endpoint{Model: model, BaseURL: o.BaseURL, Token: token}, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			return client.Spec(ctx, o.Sandbox.Image, id, string(prompt), endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
 		},
 		Publish: publish,
 	}

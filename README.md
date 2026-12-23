@@ -130,7 +130,7 @@ serviceAccount:
     iam.gke.io/gcp-service-account: WORKER_GSA@PROJECT_ID.iam.gserviceaccount.com
 gcpProject: PROJECT_ID
 subscription: pairwithme-ask-worker
-resultTopic: "" # optional Pub/Sub topic for ai.pairwithme.sandbox.ask.completed.v1 events
+resultTopic: "" # optional Pub/Sub topic for sandbox ask.completed.v1 and spec.completed.v1 events
 repositoryID: "123456"
 senderIDs: "1234,5678" # CSV of numeric GitHub user IDs allowed to invoke @pairwithmeai
 github:
@@ -186,6 +186,8 @@ kubectl -n pairwithme logs -l app.kubernetes.io/name=pairwithme-worker -f
 ```
 
 A successful run posts a reply comment to the issue prefixed with `<!-- pairwithme-result:<delivery_id> -->`.
+
+For a thread-based draft specification, post `@pairwithmeai /spec` in an authorized issue or PR conversation (not an inline review comment). Add optional guidance after `/spec`, including on separate lines. The worker uses the title, description, and a bounded chronological discussion. This initial path does not fetch linked resources or select a previous spec for revision.
 
 ## Local Build, Test & Layout
 
