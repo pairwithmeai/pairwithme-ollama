@@ -2,6 +2,7 @@ package worker
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -14,16 +15,17 @@ import (
 // SpecInput is the bounded, attributed input to spec inference and link
 // resolution. InstallationID is worker-side authorization context, not prompt data.
 type SpecInput struct {
-	InstallationID int64                `json:"-"`
-	Repository     events.RepositoryRef `json:"repository"`
-	Target         events.TargetRef     `json:"target"`
-	Title          string               `json:"title"`
-	Description    SpecSource           `json:"description"`
-	Comments       []SpecSource         `json:"comments"`
-	Truncated      bool                 `json:"thread_truncated"`
-	Requester      string               `json:"requester"`
-	Request        SpecSource           `json:"request"`
-	References     *ReferenceContext    `json:"references,omitempty"`
+	InstallationID int64 `json:"-"`
+	Repository     events.RepositoryRef
+	Target         events.TargetRef
+	Title          string
+	Description    SpecSource
+	Comments       []SpecSource
+	Truncated      bool
+	Requester      string
+	Request        SpecSource
+	References     *ReferenceContext
+	Baseline       *SpecBaseline
 
 	descriptionClipped bool
 	lastCommentClipped bool
@@ -34,6 +36,50 @@ type SpecSource struct {
 	Author string `json:"author"`
 	URL    string `json:"url"`
 	Text   string `json:"text"`
+}
+
+// SpecBaseline contains only the body and comment URL of a prior spec. Only
+// worker code that has verified a successful App-authored reply may supply it.
+type SpecBaseline struct {
+	URL  string `json:"url"`
+	Text string `json:"text"`
+}
+
+// EncodeSpecPrompt serializes model data separately from the built-in
+// instructions. It never promotes discussion or reference text to guidance.
+func EncodeSpecPrompt(input SpecInput) (string, error) {
+	type evidence struct {
+		Description SpecSource        `json:"description"`
+		Comments    []SpecSource      `json:"comments"`
+		References  *ReferenceContext `json:"references"`
+		Truncated   bool              `json:"thread_truncated"`
+	}
+	payload := struct {
+		Mode       string               `json:"mode"`
+		Repository events.RepositoryRef `json:"repository"`
+		Target     events.TargetRef     `json:"target"`
+		Title      string               `json:"title"`
+		Requester  string               `json:"requester"`
+		Request    SpecSource           `json:"request"`
+		Evidence   evidence             `json:"evidence"`
+		Baseline   *SpecBaseline        `json:"baseline,omitempty"`
+	}{
+		Mode: "initial", Repository: input.Repository, Target: input.Target,
+		Title: input.Title, Requester: input.Requester, Request: input.Request,
+		Evidence: evidence{
+			Description: input.Description, Comments: input.Comments,
+			References: input.References, Truncated: input.Truncated,
+		},
+	}
+	if payload.Evidence.Comments == nil {
+		payload.Evidence.Comments = []SpecSource{}
+	}
+	if input.Baseline != nil && strings.TrimSpace(input.Request.Text) != "" {
+		payload.Mode = "revision"
+		payload.Baseline = input.Baseline
+	}
+	data, err := json.Marshal(payload)
+	return string(data), err
 }
 
 func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments []github.Comment) SpecInput {
