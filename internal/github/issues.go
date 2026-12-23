@@ -10,11 +10,13 @@ import (
 
 // Issue is an issue or pull request conversation.
 type Issue struct {
-	Number int64  `json:"number"`
-	Title  string `json:"title"`
-	Body   string `json:"body"`
-	State  string `json:"state"`
-	User   struct {
+	Number       int64  `json:"number"`
+	Title        string `json:"title"`
+	Body         string `json:"body"`
+	State        string `json:"state"`
+	HTMLURL      string `json:"html_url"`
+	CommentCount int    `json:"comments"`
+	User         struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	PullRequest *struct{} `json:"pull_request"`
@@ -22,9 +24,10 @@ type Issue struct {
 
 // Comment is one issue comment.
 type Comment struct {
-	ID   int64  `json:"id"`
-	Body string `json:"body"`
-	User struct {
+	ID      int64  `json:"id"`
+	Body    string `json:"body"`
+	HTMLURL string `json:"html_url"`
+	User    struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	CreatedAt time.Time `json:"created_at"`
@@ -49,18 +52,58 @@ func (c *Client) Comments(ctx context.Context, inst int64, repo string, number i
 	}
 	var all []Comment
 	for page := 1; len(all) < max; page++ {
-		var batch []Comment
-		path := fmt.Sprintf("%s/issues/%d/comments?per_page=100&page=%d", p, number, page)
-		if _, _, err := c.request(ctx, inst, http.MethodGet, path, "", nil, &batch); err != nil {
+		batch, err := c.commentPage(ctx, inst, p, number, page)
+		if err != nil {
 			return nil, err
 		}
 		all = append(all, batch...)
-		if len(batch) < 100 {
+		if len(batch) < commentPageSize {
 			break
 		}
 	}
 	if len(all) > max {
 		all = all[len(all)-max:]
+	}
+	return all, nil
+}
+
+const commentPageSize = 100
+
+func (c *Client) commentPage(ctx context.Context, inst int64, repoPath string, number int64, page int) ([]Comment, error) {
+	var batch []Comment
+	path := fmt.Sprintf("%s/issues/%d/comments?per_page=%d&page=%d", repoPath, number, commentPageSize, page)
+	_, _, err := c.request(ctx, inst, http.MethodGet, path, "", nil, &batch)
+	return batch, err
+}
+
+// RecentComments reads the tail of the issue conversation using the comment
+// count from Issue. It constructs page requests locally and reads at most two
+// pages. This keeps recent replies visible to deduplication on long threads.
+func (c *Client) RecentComments(ctx context.Context, inst int64, repo string, number int64, count, limit int) ([]Comment, error) {
+	p, err := repoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+	page := 1
+	if count > 0 {
+		page += (count - 1) / commentPageSize
+	}
+	all, err := c.commentPage(ctx, inst, p, number, page)
+	if err != nil {
+		return nil, err
+	}
+	if len(all) < limit && page > 1 {
+		prev, err := c.commentPage(ctx, inst, p, number, page-1)
+		if err != nil {
+			return nil, err
+		}
+		all = append(prev, all...)
+	}
+	if len(all) > limit {
+		all = all[len(all)-limit:]
 	}
 	return all, nil
 }

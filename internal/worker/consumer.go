@@ -21,7 +21,10 @@ import (
 
 var deliveryIDPattern = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
 
-const ResultType = "ai.pairwithme.sandbox.ask.completed.v1"
+const (
+	ResultType     = "ai.pairwithme.sandbox.ask.completed.v1"
+	SpecResultType = "ai.pairwithme.sandbox.spec.completed.v1"
+)
 
 const (
 	maxThreadComments = 50
@@ -32,10 +35,11 @@ const (
 type GitHubClient interface {
 	Issue(ctx context.Context, installationID int64, repo string, number int64) (github.Issue, error)
 	Comments(ctx context.Context, installationID int64, repo string, number int64, max int) ([]github.Comment, error)
+	RecentComments(ctx context.Context, installationID int64, repo string, number int64, count, limit int) ([]github.Comment, error)
 	CreateComment(ctx context.Context, installationID int64, repo string, number int64, body string) (int64, error)
 }
 
-// Consumer runs only /ask events for a configured repository and sender IDs.
+// Consumer runs /ask and /spec events for a configured repository and sender IDs.
 // It acknowledges requests only after their GitHub reply and optional result
 // event are durably published.
 type Consumer struct {
@@ -43,6 +47,7 @@ type Consumer struct {
 	SenderIDs    []int64
 	GitHub       GitHubClient
 	Ask          func(ctx context.Context, id, question string) (sandbox.Result, error)
+	Spec         func(ctx context.Context, id string, input SpecInput) (sandbox.Result, error)
 	Publish      func(context.Context, []byte, map[string]string) error
 }
 
@@ -53,12 +58,34 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		return
 	}
 	d, err := events.DecodeGitHubCommand(event)
-	if err != nil || !deliveryIDPattern.MatchString(d.DeliveryID) || d.Command != events.Ask || d.Repository.ID != c.RepositoryID || !slices.Contains(c.SenderIDs, d.SenderUserID) || strings.TrimSpace(d.Comment.Body) == "" || len(d.Comment.Body) > 64<<10 {
+	if err != nil || !deliveryIDPattern.MatchString(d.DeliveryID) || d.Repository.ID != c.RepositoryID || !slices.Contains(c.SenderIDs, d.SenderUserID) || len(d.Comment.Body) > 64<<10 {
+		message.Ack()
+		return
+	}
+	switch d.Command {
+	case events.Ask:
+		if strings.TrimSpace(d.Comment.Body) == "" {
+			message.Ack()
+			return
+		}
+	case events.Spec:
+		// Inline review comments are not part of the issue conversation.
+		if d.Comment.Kind == "review" {
+			message.Ack()
+			return
+		}
+		if c.GitHub == nil || c.Spec == nil {
+			slog.ErrorContext(ctx, "spec dispatch is not configured", "message_id", message.ID)
+			message.Nack()
+			return
+		}
+	default:
 		message.Ack()
 		return
 	}
 
 	prompt := d.Comment.Body
+	var specInput SpecInput
 	if c.GitHub != nil {
 		issue, err := c.GitHub.Issue(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number)
 		if err != nil {
@@ -66,7 +93,13 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 			message.Nack()
 			return
 		}
-		comments, err := c.GitHub.Comments(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number, maxThreadComments)
+		var comments []github.Comment
+		if d.Command == events.Spec {
+			// Leave room to exclude the invoking comment and detect overflow.
+			comments, err = c.GitHub.RecentComments(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number, issue.CommentCount, maxThreadComments+2)
+		} else {
+			comments, err = c.GitHub.Comments(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number, maxThreadComments)
+		}
 		if err != nil {
 			slog.WarnContext(ctx, "github comments fetch failed; will retry", "message_id", message.ID, "error", err)
 			message.Nack()
@@ -80,10 +113,19 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 				return
 			}
 		}
-		prompt = buildAskPrompt(issue, comments, d.Comment.ID, d.Comment.Body)
+		if d.Command == events.Spec {
+			specInput = buildSpecInput(d, issue, comments)
+		} else {
+			prompt = buildAskPrompt(issue, comments, d.Comment.ID, d.Comment.Body)
+		}
 	}
 
-	result, err := c.Ask(ctx, d.DeliveryID, prompt)
+	var result sandbox.Result
+	if d.Command == events.Spec {
+		result, err = c.Spec(ctx, d.DeliveryID, specInput)
+	} else {
+		result, err = c.Ask(ctx, d.DeliveryID, prompt)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "sandbox request will retry", "message_id", message.ID, "error", err)
 		message.Nack()
@@ -231,6 +273,9 @@ func (c Consumer) publishResult(ctx context.Context, d events.GitHubCommandDetec
 	event.SetID(d.DeliveryID)
 	event.SetSource("pairwithme/worker")
 	event.SetType(ResultType)
+	if d.Command == events.Spec {
+		event.SetType(SpecResultType)
+	}
 	event.SetTime(time.Now().UTC())
 	if err := event.SetData(cloudevents.ApplicationJSON, payload); err != nil {
 		return fmt.Errorf("encode sandbox result: %w", err)

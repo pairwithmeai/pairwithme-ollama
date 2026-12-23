@@ -32,6 +32,10 @@ func (f *fakeGitHub) Comments(_ context.Context, _ int64, _ string, _ int64, _ i
 	return f.comments, f.commentsErr
 }
 
+func (f *fakeGitHub) RecentComments(_ context.Context, _ int64, _ string, _ int64, _, _ int) ([]github.Comment, error) {
+	return f.comments, f.commentsErr
+}
+
 func (f *fakeGitHub) CreateComment(_ context.Context, _ int64, _ string, _ int64, body string) (int64, error) {
 	if f.postErr != nil {
 		return 0, f.postErr

@@ -185,6 +185,19 @@ func TestRequestsArePublished(t *testing.T) {
 	}
 }
 
+func TestSpecEventPreservesMultilineGuidance(t *testing.T) {
+	const body = "Explain `/spec` @pairwithmeai /SPEC briefly.\n\nInclude a migration."
+	rec := new(recorder)
+	w := send(Handler([]byte("secret"), rec.publish), signedComment(t, body, nil), "issue_comment", "delivery-1", "secret")
+	if w.Code != http.StatusAccepted || len(rec.events) != 1 {
+		t.Fatalf("status=%d published=%d", w.Code, len(rec.events))
+	}
+	d, err := events.DecodeGitHubCommand(rec.events[0])
+	if err != nil || d.Command != events.Spec || d.Comment.Body != "/spec Explain `/spec`   briefly.\n\nInclude a migration." {
+		t.Fatalf("unexpected spec event: %+v, err=%v", d, err)
+	}
+}
+
 func TestIssueCommentFixturePublishesCommandV2(t *testing.T) {
 	payload, err := os.ReadFile("../../testdata/webhooks/issue-comment.json")
 	if err != nil {

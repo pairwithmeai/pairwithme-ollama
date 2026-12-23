@@ -10,6 +10,7 @@ import (
 
 var mention = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai`)
 var command = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai[\t\r\n ]+/(ask|spec|review|implement|cancel|status)($|[^\pL\pN_/-])`)
+var specToken = regexp.MustCompile(`(?i)(^|[^\pL\pN_/-])(/spec)($|[^\pL\pN_/-])`)
 var retiredCommand = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai[\t\r\n ]+/plan($|[^\pL\pN_/-])`)
 
 // RequestText removes complete mentions and preserves the surrounding request.
@@ -57,6 +58,19 @@ func Command(body string) string {
 		return explicit
 	}
 	return "/ask"
+}
+
+// SpecGuidance removes the command from a /spec event's request text. The
+// webhook normally sends mention-stripped text; also accept a full invocation.
+func SpecGuidance(body string) string {
+	if loc := command.FindStringSubmatchIndex(body); loc != nil && strings.EqualFold(body[loc[4]:loc[5]], "spec") {
+		guidance, _ := RequestText(body[:loc[4]-1] + body[loc[5]:])
+		return strings.TrimSpace(guidance)
+	}
+	if loc := specToken.FindStringSubmatchIndex(body); loc != nil {
+		body = body[:loc[4]] + body[loc[5]:]
+	}
+	return strings.TrimSpace(body)
 }
 
 // ExplicitCommand distinguishes workflow shortcuts from natural conversation.

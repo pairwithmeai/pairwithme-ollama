@@ -133,7 +133,14 @@ func githubHandler(secret []byte, publish Publish, timeout time.Duration) http.H
 			http.Error(w, "exactly one GitHub delivery ID is required", http.StatusBadRequest)
 			return
 		}
-		request, _ := invocation.RequestText(*event.Comment.Body)
+		var request string
+		if command == string(events.Spec) {
+			// Keep the command first so an earlier literal /spec in prose isn't
+			// mistaken for the invocation after the mention is stripped.
+			request = strings.TrimSpace(command + " " + invocation.SpecGuidance(*event.Comment.Body))
+		} else {
+			request, _ = invocation.RequestText(*event.Comment.Body)
+		}
 		commandEvent, err := events.NewGitHubCommand(events.GitHubCommandDetected{
 			DeliveryID: deliveryHeaders[0], InstallationID: installationID,
 			Repository: events.RepositoryRef{ID: event.Repository.ID, FullName: event.Repository.FullName},
