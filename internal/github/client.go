@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jbrisbin/pairwithme/internal/secrets"
@@ -43,6 +44,9 @@ type Client struct {
 	base string
 	http *http.Client
 	apps *appTokens
+
+	readMu     sync.Mutex
+	readTokens map[readScope]*appTokens
 }
 
 // Open resolves credentials and builds a client.
@@ -106,6 +110,11 @@ func readFile(path string) ([]byte, error) {
 // issued tokens or stop an in-flight mint.
 func (c *Client) DropInstallationToken(installationID int64) {
 	c.apps.Drop(installationID)
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	for _, tokens := range c.readTokens {
+		tokens.Drop(installationID)
+	}
 }
 
 // request sends an API call using the installation's token.
@@ -142,6 +151,9 @@ func (c *Client) requestWithBearer(ctx context.Context, tok, method, path, accep
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if err := chargeReferenceRequest(ctx); err != nil {
+		return nil, nil, err
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -150,8 +162,14 @@ func (c *Client) requestWithBearer(ctx context.Context, tok, method, path, accep
 		return nil, nil, &Error{Kind: "transport"}
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	if referenceBudgetFrom(ctx) != nil && (res.StatusCode < 200 || res.StatusCode >= 300) {
+		return res, nil, &Error{Kind: strings.ToLower(method) + " " + routeKind(path), Status: res.StatusCode}
+	}
+	data, err := readResponse(ctx, res.Body, 16<<20)
 	if err != nil {
+		if referenceBudgetFrom(ctx) != nil {
+			return res, nil, err
+		}
 		return res, nil, &Error{Kind: "response", Status: res.StatusCode}
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {

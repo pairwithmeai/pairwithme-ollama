@@ -94,10 +94,20 @@ func TestHandleSpec(t *testing.T) {
 			earlier := github.Comment{ID: 13, Body: "Earlier", HTMLURL: d.Comment.URL + "-earlier", CreatedAt: time.Unix(10, 0)}
 			earlier.User.Login = "alice"
 			gh.comments = []github.Comment{later, {ID: d.Comment.ID, Body: tc.body}, earlier}
-			var runs int
+			var runs, resolutions int
 			c := Consumer{RepositoryID: 3, SenderIDs: []int64{8}, GitHub: gh,
+				ResolveSpec: func(_ context.Context, in SpecInput) *ReferenceContext {
+					resolutions++
+					if in.Description.Text != gh.issue.Body || in.Request.Text != tc.guidance {
+						t.Fatalf("resolver did not receive the assembled input: %+v", in)
+					}
+					return &ReferenceContext{Sources: []ReferenceSource{{Status: "unavailable"}}}
+				},
 				Spec: func(_ context.Context, id string, in SpecInput) (sandbox.Result, error) {
 					runs++
+					if resolutions != 1 || in.References == nil || in.References.Sources[0].Status != "unavailable" {
+						t.Fatalf("missing resolution before inference: %+v", in.References)
+					}
 					if id != d.DeliveryID || in.InstallationID != d.InstallationID || in.Repository != d.Repository || in.Target != d.Target || in.Requester != d.Sender || in.Request != (SpecSource{d.Comment.Author, d.Comment.URL, tc.guidance}) {
 						t.Fatalf("wrong invocation: %+v", in)
 					}
@@ -120,8 +130,8 @@ func TestHandleSpec(t *testing.T) {
 			gh.comments = append(gh.comments, github.Comment{ID: 20, Body: gh.posted[0]})
 			gh.issue.CommentCount++
 			handleSpecEvent(t, c, e, true)
-			if runs != 1 || len(gh.posted) != 1 {
-				t.Fatal("redelivery inferred or posted twice")
+			if runs != 1 || resolutions != 1 || len(gh.posted) != 1 {
+				t.Fatal("redelivery resolved, inferred, or posted twice")
 			}
 		})
 	}

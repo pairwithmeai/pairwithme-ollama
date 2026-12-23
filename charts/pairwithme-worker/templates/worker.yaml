@@ -119,6 +119,10 @@ spec:
             {{- end }}
             - {{ printf "--repository-id=%s" (toString (required "repositoryID is required" .Values.repositoryID)) | quote }}
             - {{ printf "--sender-ids=%s" (toString (required "senderIDs is required" .Values.senderIDs)) | quote }}
+            - {{ printf "--spec.reference-timeout=%s" .Values.spec.referenceTimeout | quote }}
+            {{- with .Values.spec.referenceAllowlist }}
+            - {{ printf "--spec.reference-allowlist=%s" (join "," .) | quote }}
+            {{- end }}
             - {{ printf "--github.app-id=%s" (toString $ghAppID) | quote }}
             {{- if $ghKeySecret }}
             - {{ printf "--github.private-key-secret=%s" $ghKeySecret | quote }}

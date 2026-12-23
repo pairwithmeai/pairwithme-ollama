@@ -2,7 +2,7 @@
 
 The steady state is one webhook pod and one worker pod. The worker starts a short-lived `gvisor` sandbox pod for each accepted request, then deletes it. There is no warm pool, Firestore, hosted model proxy, or persistent sandbox storage. Ollama and ngrok run on your local machine.
 
-This worker handles `/ask` requests from one configured GitHub repository and a list of allowed user IDs. It fetches the issue/PR header and recent thread comments via GitHub App authentication, deduplicates retries by delivery ID, runs inference inside the gVisor sandbox, posts the answer back as a GitHub issue comment, and optionally publishes result events to `--result-topic`. It does not fetch repository files, execute model-selected shell commands, or handle `/spec`, `/implement`, `/review`, `/status`, or `/cancel`. Use a **dedicated input subscription** for this worker during rollout; do not point it at the legacy worker's subscription. The worker acknowledges unsupported and unapproved events without running them.
+This worker handles `/ask` and `/spec` requests from one configured GitHub repository and a list of allowed user IDs. It fetches the issue/PR header and bounded thread comments via GitHub App authentication, deduplicates retries by delivery ID, runs inference inside the gVisor sandbox, posts the answer back as a GitHub issue comment, and optionally publishes result events to `--result-topic`. `/spec` can also resolve supported GitHub links before inference. The model does not fetch URLs or run shell commands. The worker does not handle `/implement`, `/review`, `/status`, or `/cancel`. Use a **dedicated input subscription** for this worker during rollout; do not point it at the legacy worker's subscription. The worker acknowledges unsupported and unapproved events without running them.
 
 ## Build
 
@@ -68,6 +68,22 @@ For a linked Google service account, set `serviceAccount.annotations` with `iam.
 Create the [shared command key](../../README.md#1-create-namespaces-and-secrets) and configure `commandKeySecretName` on both releases. Upgrade the webhook first. Wait for unsigned deliveries to drain before upgrading the worker. The worker acknowledges and discards messages with missing or invalid authentication. Both services read the key at startup. Keep the key out of the sandbox namespace.
 
 The GitHub installation token is restricted to the configured repository and Issues write permission for the issue and PR conversation endpoints. Custom GitHub REST base URLs require HTTPS. The worker separates thread content from the request and posts replies as literal text to prevent active Markdown and mentions.
+
+### Spec reference resolution
+
+The worker reads only supported `https://github.com` file, issue, and PR links from the bounded target thread and `/spec` guidance. It uses the configured GitHub REST API, not link destinations, and doesn't follow redirects, attachments, or links from fetched excerpts. File reads are single-repository only. The worker resolves full commit SHAs, branch names, and tags (longest matching ref first, up to eight ref components; branch wins a tie), then reads a regular UTF-8 text file at the pinned commit. Linked issues and PRs supply bounded top-level conversation; PRs can also supply changed-file names and inline patches.
+
+The existing reply token stays scoped to Issues write on the target repository. Resolution uses separate read-only installation tokens: Contents read for files, Issues read for issues, and Pull requests read for PRs. Approve any newly added GitHub App permissions on the installation. Missing permissions leave the optional reference unavailable without blocking inference.
+
+```yaml
+spec:
+  referenceTimeout: 8s
+  referenceAllowlist: [] # e.g. ["other-owner/project=987654321"]
+```
+
+Set `spec.referenceTimeout` (CLI `--spec.reference-timeout`) to a positive Go duration, such as `20s`. It includes token minting and all resolver requests. With a custom `--pubsub.max-extension`, leave enough time for the sandbox timeout plus 12 minutes and the reference deadline. The optional `spec.referenceAllowlist` (CLI `--spec.reference-allowlist` as CSV) permits cross-repository **issue and PR** reads only. Each entry names a repository and its numeric ID, and the same GitHub App installation must have access to it. By adding an entry you authorize source material to reach the configured inference endpoint and potentially be quoted in the target thread or result topic. Leave the list empty unless that disclosure is appropriate.
+
+A run considers at most eight unique references in source order, with 32 API requests (including token mints), 2 MiB of response bodies, 512 KiB per content response, 16 KiB of added JSON, and 4 KiB of excerpt text per reference. Individual excerpts include at most 80 file lines, five recent discussion comments per conversation, or five changed files per PR. When limits or failures prevent a complete read, the worker sends available excerpts with status notes and continues to inference.
 
 ### Upgrading from direct sandbox access
 
