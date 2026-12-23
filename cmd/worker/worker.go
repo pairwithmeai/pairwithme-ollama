@@ -34,8 +34,12 @@ type options struct {
 	GitHub       github.Config              `config:"github"`
 	ResultTopic  string                     `usage:"Optional Pub/Sub topic for sandbox results (not the webhook input topic)"`
 	RepositoryID int64                      `required:"true" usage:"GitHub repository ID allowed to launch sandbox requests"`
-	SenderIDs    []string                   `config:"sender-ids" required:"true" usage:"CSV of GitHub user IDs allowed to launch sandbox requests"`
-	Sandbox      struct {
+	Spec         struct {
+		ReferenceTimeout   time.Duration `config:"reference-timeout" default:"8s" usage:"Whole /spec GitHub reference resolution deadline"`
+		ReferenceAllowlist []string      `config:"reference-allowlist" usage:"CSV of cross-repository /spec read grants (owner/repo=repository-ID)"`
+	}
+	SenderIDs []string `config:"sender-ids" required:"true" usage:"CSV of GitHub user IDs allowed to launch sandbox requests"`
+	Sandbox   struct {
 		Namespace string        `default:"pairwithme-sandbox" usage:"Dedicated gVisor sandbox namespace"`
 		Image     string        `required:"true" usage:"Sandbox image reference; use an immutable tag or digest"`
 		Timeout   time.Duration `default:"10m" usage:"Maximum model task runtime, excluding pod startup"`
@@ -143,8 +147,14 @@ func (o *options) validate() ([]int64, error) {
 	if o.Sandbox.MaxTurns <= 0 {
 		return nil, errors.New("--sandbox.max-turns must be positive")
 	}
-	if o.Sandbox.Timeout < time.Second || o.Sandbox.Timeout > time.Hour || o.PubSub.MaxExtension < o.Sandbox.Timeout+12*time.Minute {
-		return nil, errors.New("--sandbox.timeout must be 1s to 1h and the ack extension must cover the timeout plus 12m")
+	if o.Spec.ReferenceTimeout <= 0 {
+		return nil, errors.New("--spec.reference-timeout must be positive")
+	}
+	if _, err := worker.ParseReferenceAllowlist(o.Spec.ReferenceAllowlist); err != nil {
+		return nil, fmt.Errorf("--spec.reference-allowlist: %w", err)
+	}
+	if o.Sandbox.Timeout < time.Second || o.Sandbox.Timeout > time.Hour || o.PubSub.MaxExtension-o.Sandbox.Timeout-12*time.Minute < o.Spec.ReferenceTimeout {
+		return nil, errors.New("--sandbox.timeout must be 1s to 1h and the ack extension must cover the timeout plus 12m and --spec.reference-timeout")
 	}
 	if o.RepositoryID <= 0 || len(o.SenderIDs) == 0 {
 		return nil, errors.New("--repository-id and --sender-ids must contain positive GitHub IDs")
@@ -218,7 +228,13 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		ContextWindow: o.Ollama.ContextWindow,
 		MaxTokens:     o.Ollama.MaxTokens,
 	}, BaseURL: o.BaseURL, Token: token}
+	allowlist, err := worker.ParseReferenceAllowlist(o.Spec.ReferenceAllowlist)
+	if err != nil {
+		return err
+	}
+	resolver := worker.ReferenceResolver{GitHub: gh, Timeout: o.Spec.ReferenceTimeout, AllowedCrossRepo: allowlist}
 	consumer := worker.Consumer{
+		ResolveSpec:  resolver.Resolve,
 		RepositoryID: o.RepositoryID,
 		SenderIDs:    senderIDs,
 		GitHub:       gh,

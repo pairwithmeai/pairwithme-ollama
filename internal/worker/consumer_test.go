@@ -139,6 +139,10 @@ func TestHandleWithGitHubContextAndDeduplication(t *testing.T) {
 		RepositoryID: 3,
 		SenderIDs:    []int64{8},
 		GitHub:       gh,
+		ResolveSpec: func(_ context.Context, _ SpecInput) *ReferenceContext {
+			t.Fatal("/ask called the /spec resolver")
+			return nil
+		},
 		Ask: func(_ context.Context, _ string, prompt string) (sandbox.Result, error) {
 			gotPrompt = prompt
 			return sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: "Try go build."}, nil

@@ -48,6 +48,7 @@ type Consumer struct {
 	GitHub       GitHubClient
 	Ask          func(ctx context.Context, id, question string) (sandbox.Result, error)
 	Spec         func(ctx context.Context, id string, input SpecInput) (sandbox.Result, error)
+	ResolveSpec  func(ctx context.Context, input SpecInput) *ReferenceContext
 	Publish      func(context.Context, []byte, map[string]string) error
 }
 
@@ -122,6 +123,9 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 
 	var result sandbox.Result
 	if d.Command == events.Spec {
+		if c.ResolveSpec != nil {
+			specInput.References = c.ResolveSpec(ctx, specInput)
+		}
 		result, err = c.Spec(ctx, d.DeliveryID, specInput)
 	} else {
 		result, err = c.Ask(ctx, d.DeliveryID, prompt)

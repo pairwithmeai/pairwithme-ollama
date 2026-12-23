@@ -7,6 +7,9 @@ subscription: ""
 resultTopic: "" # optional Pub/Sub topic for sandbox results
 repositoryID: ""
 senderIDs: "" # CSV of numeric GitHub user IDs
+spec:
+  referenceTimeout: 8s # end-to-end /spec reference resolution, including authentication
+  referenceAllowlist: [] # optional owner/repo=ID entries; allow disclosure to the target thread
 github:
   appID: ""
   privateKeySecret: "" # Secret Manager version: projects/PROJECT/secrets/SECRET/versions/VERSION

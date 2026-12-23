@@ -23,6 +23,10 @@ type SpecInput struct {
 	Truncated      bool                 `json:"thread_truncated"`
 	Requester      string               `json:"requester"`
 	Request        SpecSource           `json:"request"`
+	References     *ReferenceContext    `json:"references,omitempty"`
+
+	descriptionClipped bool
+	lastCommentClipped bool
 }
 
 // SpecSource attributes a piece of supplied thread or request text.
@@ -42,6 +46,7 @@ func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments
 		Requester:   d.Sender,
 		Request:     SpecSource{Author: d.Comment.Author, URL: d.Comment.URL, Text: invocation.SpecGuidance(d.Comment.Body)},
 	}
+	input.descriptionClipped = len(issue.Body) > maxThreadBytes/2
 
 	history := make([]github.Comment, 0, len(comments))
 	for _, comment := range comments {
@@ -71,6 +76,7 @@ func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments
 			input.Comments = append(input.Comments, SpecSource{Author: comment.User.Login, URL: comment.HTMLURL, Text: text})
 		}
 		if len(body) > remaining {
+			input.lastCommentClipped = text != ""
 			break
 		}
 		remaining -= len(text)

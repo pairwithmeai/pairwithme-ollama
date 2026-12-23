@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -22,12 +21,13 @@ import (
 // appTokens mints and caches GitHub App installation tokens. Tokens stay in
 // memory. A failed refresh keeps an unexpired token. Drop forgets one installation.
 type appTokens struct {
-	appID        int64
-	repositoryID int64 // immutable per client, including its token cache
-	key          *rsa.PrivateKey
-	http         *http.Client
-	base         string
-	now          func() time.Time
+	appID          int64
+	repositoryID   int64  // immutable per token cache
+	readPermission string // empty only for the existing issue-reply scope
+	key            *rsa.PrivateKey
+	http           *http.Client
+	base           string
+	now            func() time.Time
 
 	mu       sync.Mutex
 	cache    map[int64]cachedInstallationToken
@@ -143,8 +143,11 @@ func (a *appTokens) mint(ctx context.Context, installationID int64) (string, tim
 	if a.repositoryID <= 0 {
 		return "", time.Time{}, &Error{Kind: "repository_required"}
 	}
-	// All calls use the issues API, including PR conversation comments.
-	scope, err := json.Marshal(map[string]any{"repository_ids": []int64{a.repositoryID}, "permissions": map[string]string{"issues": "write"}})
+	permissions := map[string]string{"issues": "write"}
+	if a.readPermission != "" {
+		permissions = map[string]string{a.readPermission: "read"}
+	}
+	scope, err := json.Marshal(map[string]any{"repository_ids": []int64{a.repositoryID}, "permissions": permissions})
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -161,6 +164,9 @@ func (a *appTokens) mint(ctx context.Context, installationID int64) (string, tim
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "pairwithme")
+	if err := chargeReferenceRequest(ctx); err != nil {
+		return "", time.Time{}, err
+	}
 	res, err := a.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -169,12 +175,15 @@ func (a *appTokens) mint(ctx context.Context, installationID int64) (string, tim
 		return "", time.Time{}, &Error{Kind: "app_token_transport"}
 	}
 	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return "", time.Time{}, &Error{Kind: "app_token_response"}
-	}
 	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusOK {
 		return "", time.Time{}, &Error{Kind: "app_token_http", Status: res.StatusCode}
+	}
+	body, err := readResponse(ctx, res.Body, 1<<20)
+	if err != nil {
+		if referenceBudgetFrom(ctx) != nil {
+			return "", time.Time{}, err
+		}
+		return "", time.Time{}, &Error{Kind: "app_token_response"}
 	}
 	var payload struct {
 		Token     string    `json:"token"`

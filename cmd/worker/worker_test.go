@@ -26,6 +26,9 @@ func TestWorkerFlags(t *testing.T) {
 	if code := Run(ctx, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("canceled command exit code %d: %s", code, &stderr)
 	}
+	if code := Run(ctx, append(args, "--spec.reference-timeout=20s", "--spec.reference-allowlist=other/repo=42,other/project=43"), &stdout, &stderr); code != 0 {
+		t.Fatalf("valid spec settings: exit code %d: %s", code, &stderr)
+	}
 	for _, tc := range []struct{ flag, message string }{
 		{"--ollama.url-file=", "url-file"},
 		{"--ollama.token-secret=projects/test/secrets/tunnel-token", "versions/VERSION"},
@@ -37,6 +40,10 @@ func TestWorkerFlags(t *testing.T) {
 		{"--github.private-key-file=unused", "choose exactly one"},
 		{"--ollama.context-window=0", "context-window"},
 		{"--sandbox.max-turns=0", "max-turns"},
+		{"--spec.reference-timeout=0s", "reference-timeout"},
+		{"--spec.reference-timeout=5h", "ack extension"},
+		{"--spec.reference-allowlist=other/repo", "owner/repo=positive-repository-id"},
+		{"--spec.reference-allowlist=other/repo=2,OTHER/repo=8", "conflicting repository IDs"},
 	} {
 		stderr.Reset()
 		if code := Run(ctx, append(args, tc.flag), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), tc.message) {
