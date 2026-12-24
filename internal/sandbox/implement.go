@@ -20,12 +20,12 @@ const MaxArchiveBytes = 160 << 20
 const MaxExportBytes = 4 << 20
 
 // Implement runs Pi with a disposable repository and exports changes on done.
-func (c *Client) Implement(ctx context.Context, image, id, prompt string, files map[string]string, archive []byte, endpoint Endpoint, timeout time.Duration, maxTurns int) (Result, error) {
+func (c *Client) Implement(ctx context.Context, pod AgentPod, id, prompt string, files map[string]string, archive []byte, endpoint Endpoint, timeout time.Duration, maxTurns int) (Result, error) {
 	task, err := newImplementTask(id, prompt, files, archive, endpoint.Model, timeout, maxTurns)
 	if err != nil {
 		return Result{}, err
 	}
-	return c.runTask(ctx, AgentPod{Image: image}, task, bytes.NewReader(archive), endpoint, timeout)
+	return c.runTask(ctx, pod, task, bytes.NewReader(archive), endpoint, timeout)
 }
 
 func newImplementTask(id, prompt string, files map[string]string, archive []byte, model Model, timeout time.Duration, maxTurns int) (Task, error) {

@@ -24,6 +24,8 @@ github:
 sandbox:
   namespace: pairwithme-sandbox
   image: ""
+  cpu: "" # gVisor pod CPU request and limit; empty keeps the per-task default
+  memory: "" # gVisor pod memory request and limit; empty keeps the per-task default
   maxTurns: 20
   egress:
     enabled: false # Inference uses attach. Ignore all rules below unless explicitly enabled.
