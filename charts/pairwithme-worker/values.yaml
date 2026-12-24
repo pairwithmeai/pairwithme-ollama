@@ -10,6 +10,11 @@ senderIDs: "" # CSV of numeric GitHub user IDs
 spec:
   referenceTimeout: 8s # end-to-end /spec reference resolution, including authentication
   referenceAllowlist: [] # optional owner/repo=ID entries; allow disclosure to the target thread
+implement:
+  enabled: false
+  image: "" # optional toolchain image; defaults to sandbox.image
+  timeout: 30m
+  maxTurns: 60
 github:
   appID: ""
   privateKeySecret: "" # Secret Manager version: projects/PROJECT/secrets/SECRET/versions/VERSION

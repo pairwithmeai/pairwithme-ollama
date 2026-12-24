@@ -11,15 +11,17 @@ import (
 var mention = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai`)
 var command = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai[\t\r\n ]+/(ask|spec|review|implement|cancel|status)($|[^\pL\pN_/-])`)
 var specToken = regexp.MustCompile(`(?i)(^|[^\pL\pN_/-])(/spec)($|[^\pL\pN_/-])`)
+var implementToken = regexp.MustCompile(`(?i)(^|[^\pL\pN_/-])(/implement)($|[^\pL\pN_/-])`)
 var retiredCommand = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai[\t\r\n ]+/plan($|[^\pL\pN_/-])`)
 
 // SpecReplyMarkerPrefix is shared by the worker encoder and invocation guard.
 const SpecReplyMarkerPrefix = "<!-- pairwithme-spec:v1 "
+const ImplementReplyMarkerPrefix = "<!-- pairwithme-implement:v1 "
 
 // RequestText removes complete mentions and preserves the surrounding request.
 // Result comments cannot initiate another invocation.
 func RequestText(body string) (string, bool) {
-	if strings.HasPrefix(body, "<!-- pairwithme-result:") || strings.HasPrefix(body, SpecReplyMarkerPrefix) {
+	if strings.HasPrefix(body, "<!-- pairwithme-result:") || strings.HasPrefix(body, SpecReplyMarkerPrefix) || strings.HasPrefix(body, ImplementReplyMarkerPrefix) {
 		return body, false
 	}
 	var out strings.Builder
@@ -66,11 +68,18 @@ func Command(body string) string {
 // SpecGuidance removes the command from a /spec event's request text. The
 // webhook normally sends mention-stripped text; also accept a full invocation.
 func SpecGuidance(body string) string {
-	if loc := command.FindStringSubmatchIndex(body); loc != nil && strings.EqualFold(body[loc[4]:loc[5]], "spec") {
+	return guidance(body, "spec", specToken)
+}
+
+// ImplementGuidance handles both full invocations and canonical event text.
+func ImplementGuidance(body string) string { return guidance(body, "implement", implementToken) }
+
+func guidance(body, name string, token *regexp.Regexp) string {
+	if loc := command.FindStringSubmatchIndex(body); loc != nil && strings.EqualFold(body[loc[4]:loc[5]], name) {
 		guidance, _ := RequestText(body[:loc[4]-1] + body[loc[5]:])
 		return strings.TrimSpace(guidance)
 	}
-	if loc := specToken.FindStringSubmatchIndex(body); loc != nil {
+	if loc := token.FindStringSubmatchIndex(body); loc != nil {
 		body = body[:loc[4]] + body[loc[5]:]
 	}
 	return strings.TrimSpace(body)

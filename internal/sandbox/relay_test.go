@@ -33,7 +33,7 @@ func TestRelayBoundary(t *testing.T) {
 	writer, _ := AcceptEvents(&events)
 	writer.WriteEvent(&events, Event{Type: EventChat, Chat: body})
 	writer.WriteEvent(&events, Event{Type: EventResult, Result: &Result{Outcome: OutcomeDone}})
-	if _, err := readAskResult(&events, reader, chat); err != nil {
+	if _, err := readTaskResult(&events, reader, chat); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(replies.String(), "hello") || !strings.Contains(replies.String(), `"done":true`) {

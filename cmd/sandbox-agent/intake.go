@@ -15,6 +15,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/jbrisbin/pairwithme/internal/sandbox"
 )
 
 // Workspace limits applied to intake.
@@ -22,7 +24,7 @@ const (
 	maxIntakeFiles   = 20000
 	maxIntakeBytes   = 128 << 20 // file contents
 	maxFileBytes     = 4 << 20
-	maxIntakeArchive = 160 << 20 // compressed stream, allowing tar overhead
+	maxIntakeArchive = sandbox.MaxArchiveBytes // compressed stream, allowing tar overhead
 )
 
 // The local base commit.

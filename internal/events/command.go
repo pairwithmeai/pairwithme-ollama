@@ -36,7 +36,8 @@ type TargetRef struct {
 	IsPullRequest bool  `json:"is_pull_request"`
 }
 type CommentRef struct {
-	Kind      string    `json:"kind,omitempty"` // issue (also PR conversation), or review; omitted means issue
+	Kind      string    `json:"kind,omitempty"`   // issue (also PR conversation), or review; omitted means issue
+	Action    string    `json:"action,omitempty"` // required by the worker for write commands
 	ID        int64     `json:"id"`
 	URL       string    `json:"url"`
 	Author    string    `json:"author"`

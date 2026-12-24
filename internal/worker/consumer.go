@@ -39,7 +39,7 @@ type GitHubClient interface {
 	CreateComment(ctx context.Context, installationID int64, repo string, number int64, body string) (int64, error)
 }
 
-// Consumer runs /ask and /spec events for a configured repository and sender IDs.
+// Consumer runs enabled commands for a configured repository and sender IDs.
 // It acknowledges requests only after their GitHub reply and optional result
 // event are durably published.
 type Consumer struct {
@@ -50,6 +50,7 @@ type Consumer struct {
 	Ask          func(ctx context.Context, id, question string) (sandbox.Result, error)
 	Spec         func(ctx context.Context, id string, input SpecInput) (sandbox.Result, error)
 	ResolveSpec  func(ctx context.Context, input SpecInput) *ReferenceContext
+	Implement    *Implementation
 	Publish      func(context.Context, []byte, map[string]string) error
 }
 
@@ -65,6 +66,9 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		return
 	}
 	switch d.Command {
+	case events.Implement:
+		c.handleImplement(ctx, message, d)
+		return
 	case events.Ask:
 		if strings.TrimSpace(d.Comment.Body) == "" {
 			message.Ack()
@@ -295,13 +299,18 @@ func (c Consumer) publishResult(ctx context.Context, d events.GitHubCommandDetec
 	if result.Outcome == sandbox.OutcomeDone && len(result.Summary) <= 128<<10 {
 		payload.Answer = result.Summary
 	}
-	event := cloudevents.NewEvent()
-	event.SetID(d.DeliveryID)
-	event.SetSource("pairwithme/worker")
-	event.SetType(ResultType)
+	kind := ResultType
 	if d.Command == events.Spec {
-		event.SetType(SpecResultType)
+		kind = SpecResultType
 	}
+	return c.publishResultEvent(ctx, d.DeliveryID, kind, payload)
+}
+
+func (c Consumer) publishResultEvent(ctx context.Context, id, kind string, payload any) error {
+	event := cloudevents.NewEvent()
+	event.SetID(id)
+	event.SetSource("pairwithme/worker")
+	event.SetType(kind)
 	event.SetTime(time.Now().UTC())
 	if err := event.SetData(cloudevents.ApplicationJSON, payload); err != nil {
 		return fmt.Errorf("encode sandbox result: %w", err)

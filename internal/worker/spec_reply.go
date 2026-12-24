@@ -73,7 +73,7 @@ func isWorkerReply(comment github.Comment, appID int64) bool {
 		return false
 	}
 	_, _, _, typed := parseSpecReply(comment.Body)
-	return typed || legacyDeliveryID(comment.Body) != ""
+	return typed || legacyDeliveryID(comment.Body) != "" || strings.HasPrefix(comment.Body, invocation.ImplementReplyMarkerPrefix)
 }
 
 func selectSpecBaseline(comments []github.Comment, invocation github.Comment, appID int64) *SpecBaseline {

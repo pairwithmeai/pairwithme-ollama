@@ -28,7 +28,7 @@ type exportResult struct {
 }
 
 // maxExportBytes bounds the file contents one export reads.
-const maxExportBytes = 64 << 20
+const maxExportBytes = sandbox.MaxExportBytes
 
 var errExportTooLarge = errors.New("changed file contents exceed the export limit")
 

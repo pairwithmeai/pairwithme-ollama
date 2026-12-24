@@ -4,6 +4,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,14 @@ func eventStream(key [32]byte) (*EventStream, error) {
 
 // The authenticated sequence prevents replay or reordering within a run.
 // Callers serialize all writes, including heartbeats.
+const MaxEventLineBytes = 8 << 20
+
+// EventFitsLine accounts for the encrypted envelope and its outer base64 JSON.
+func (s *EventStream) EventFitsLine(event Event) bool {
+	data, err := json.Marshal(event)
+	return err == nil && base64.StdEncoding.EncodedLen(len(data)+s.aead.Overhead())+3 < MaxEventLineBytes
+}
+
 func (s *EventStream) WriteEvent(w io.Writer, event Event) error {
 	data, err := json.Marshal(event)
 	if err != nil {

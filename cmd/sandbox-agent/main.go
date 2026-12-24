@@ -64,7 +64,11 @@ func main() {
 		out.write(sandbox.Event{Type: sandbox.EventLog, Msg: msg})
 	})
 	stopBeat()
-	out.write(sandbox.Event{Type: sandbox.EventResult, Result: &result})
+	terminal := sandbox.Event{Type: sandbox.EventResult, Result: &result}
+	if !out.events.EventFitsLine(terminal) {
+		result = sandbox.Result{Outcome: sandbox.OutcomeFailed, Failure: sandbox.FailureExportSize}
+	}
+	out.write(terminal)
 }
 
 // heartbeatEvery keeps the attached stdout busy. The cluster's API server

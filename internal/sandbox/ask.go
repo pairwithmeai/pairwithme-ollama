@@ -55,9 +55,17 @@ func (c *Client) inferForComment(ctx context.Context, image, id, prompt, instruc
 	if err != nil {
 		return Result{}, err
 	}
-	idHash := sha256.Sum256([]byte(id))
+	return c.runTask(ctx, AgentPod{Image: image, CPU: "500m", Memory: "1Gi", WorkSize: "1Gi"}, task, bytes.NewReader(archive), endpoint, timeout)
+}
+
+func (c *Client) runTask(ctx context.Context, pod AgentPod, task Task, archive io.Reader, endpoint Endpoint, timeout time.Duration) (Result, error) {
+	idHash := sha256.Sum256([]byte(task.RunID))
 	name := fmt.Sprintf("pwm-%x", idHash[:16])
-	pod := AgentPod{Name: name, Image: image, Deadline: timeout + 11*time.Minute, CPU: "500m", Memory: "1Gi", WorkSize: "1Gi"}
+	grace := time.Minute
+	if task.Export {
+		grace = 3 * time.Minute // includes agent export and the terminal frame
+	}
+	pod.Name, pod.Deadline = name, timeout+10*time.Minute+grace
 	if _, err := c.CreatePod(ctx, pod.Manifest()); err != nil {
 		var status *StatusError
 		if errors.As(err, &status) && status.Status == http.StatusConflict {
@@ -77,12 +85,12 @@ func (c *Client) inferForComment(ctx context.Context, image, id, prompt, instruc
 		}
 	}()
 	start, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	err = c.WaitRunning(start, name, "agent")
+	err := c.WaitRunning(start, name, "agent")
 	cancel()
 	if err != nil {
 		return Result{}, err
 	}
-	run, cancel := context.WithTimeout(ctx, timeout+time.Minute)
+	run, cancel := context.WithTimeout(ctx, timeout+grace)
 	defer cancel()
 	stream, err := c.Attach(run, name, "agent")
 	if err != nil {
@@ -98,10 +106,19 @@ func (c *Client) inferForComment(ctx context.Context, image, id, prompt, instruc
 	if err := json.NewEncoder(stream).Encode(task); err != nil {
 		return Result{}, fmt.Errorf("write sandbox task: %w", err)
 	}
-	if _, err := stream.Write(archive); err != nil {
+	if _, err := io.CopyN(stream, archive, task.ArchiveSize); err != nil {
 		return Result{}, fmt.Errorf("write sandbox archive: %w", err)
 	}
-	return readAskResult(stream, events, endpoint.relay(run, stream, task.MaxTurns))
+	result, err := readTaskResult(stream, events, endpoint.relay(run, stream, task.MaxTurns))
+	if task.Export && err != nil {
+		if errors.Is(err, errModelCallLimit) {
+			return Result{Outcome: OutcomeFailed, Failure: FailureModelLimit}, nil
+		}
+		if errors.Is(run.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return Result{Outcome: OutcomeFailed, Failure: FailureTimeout}, nil
+		}
+	}
+	return result, err
 }
 
 func emptyArchive() ([]byte, error) {
@@ -116,9 +133,9 @@ func emptyArchive() ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func readAskResult(r io.Reader, events *EventStream, chat func([]byte) error) (Result, error) {
+func readTaskResult(r io.Reader, events *EventStream, chat func([]byte) error) (Result, error) {
 	lines := bufio.NewScanner(r)
-	lines.Buffer(make([]byte, 4096), 8<<20)
+	lines.Buffer(make([]byte, 4096), MaxEventLineBytes)
 	for lines.Scan() {
 		event, err := events.OpenEvent(lines.Bytes())
 		if err != nil {

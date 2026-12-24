@@ -28,6 +28,7 @@ type Comment struct {
 	Body    string `json:"body"`
 	HTMLURL string `json:"html_url"`
 	User    struct {
+		ID    int64  `json:"id"`
 		Login string `json:"login"`
 		Type  string `json:"type"`
 	} `json:"user"`
@@ -113,6 +114,16 @@ func (c *Client) RecentComments(ctx context.Context, inst int64, repo string, nu
 		all = all[len(all)-limit:]
 	}
 	return all, nil
+}
+
+// UpdateComment updates a worker reply identified from this issue's comments.
+func (c *Client) UpdateComment(ctx context.Context, inst int64, repo string, id int64, body string) error {
+	p, err := repoPath(repo)
+	if err != nil {
+		return err
+	}
+	_, _, err = c.request(ctx, inst, http.MethodPatch, p+"/issues/comments/"+strconv.FormatInt(id, 10), "", map[string]string{"body": Truncate(body, MaxCommentBytes)}, nil)
+	return err
 }
 
 // MaxCommentBytes is GitHub's comment body limit, with room for a marker.

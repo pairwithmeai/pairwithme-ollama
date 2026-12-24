@@ -37,6 +37,12 @@ type options struct {
 		ReferenceTimeout   time.Duration `config:"reference-timeout" default:"8s" usage:"Whole /spec GitHub reference resolution deadline"`
 		ReferenceAllowlist []string      `config:"reference-allowlist" usage:"CSV of cross-repository /spec read grants (owner/repo=repository-ID)"`
 	}
+	Implement struct {
+		Enabled  bool          `usage:"Enable issue /implement and draft PR publication"`
+		Image    string        `usage:"Implementation sandbox image; defaults to --sandbox.image"`
+		Timeout  time.Duration `default:"30m" usage:"Maximum /implement task runtime, excluding pod startup"`
+		MaxTurns int           `config:"max-turns" default:"60" usage:"Maximum model turns per /implement request"`
+	}
 	SenderIDs []string `config:"sender-ids" required:"true" usage:"CSV of GitHub user IDs allowed to launch sandbox requests"`
 	Sandbox   struct {
 		Namespace string        `default:"pairwithme-sandbox" usage:"Dedicated gVisor sandbox namespace"`
@@ -155,6 +161,9 @@ func (o *options) validate() ([]int64, error) {
 	if o.Sandbox.Timeout < time.Second || o.Sandbox.Timeout > time.Hour || o.PubSub.MaxExtension-o.Sandbox.Timeout-12*time.Minute < o.Spec.ReferenceTimeout {
 		return nil, errors.New("--sandbox.timeout must be 1s to 1h and the ack extension must cover the timeout plus 12m and --spec.reference-timeout")
 	}
+	if o.Implement.Enabled && (o.Implement.Timeout < time.Second || o.Implement.Timeout > time.Hour || o.Implement.MaxTurns <= 0 || o.PubSub.MaxExtension-o.Implement.Timeout < worker.ImplementationAckOverhead) {
+		return nil, errors.New("--implement.timeout must be 1s to 1h, --implement.max-turns must be positive, and the ack extension must cover the implementation timeout plus 22m")
+	}
 	if o.RepositoryID <= 0 || len(o.SenderIDs) == 0 {
 		return nil, errors.New("--repository-id and --sender-ids must contain positive GitHub IDs")
 	}
@@ -249,6 +258,15 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 			return client.Spec(ctx, o.Sandbox.Image, id, prompt, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
 		},
 		Publish: publish,
+	}
+	if o.Implement.Enabled {
+		image := strings.TrimSpace(o.Implement.Image)
+		if image == "" {
+			image = o.Sandbox.Image
+		}
+		consumer.Implement = &worker.Implementation{GitHub: gh, Run: func(ctx context.Context, id, prompt string, files map[string]string, archive []byte) (sandbox.Result, error) {
+			return client.Implement(ctx, image, id, prompt, files, archive, endpoint, o.Implement.Timeout, o.Implement.MaxTurns)
+		}}
 	}
 	return receiver.Receive(ctx, auth.Require(consumer.Handle))
 }

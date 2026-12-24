@@ -117,6 +117,9 @@ func githubHandler(secret []byte, publish Publish, timeout time.Duration) http.H
 		} else {
 			reason = "unsupported action"
 		}
+		if command == string(events.Implement) && (event.Action != "created" || kind != "issue") {
+			command, reason = "", "implement requires a new issue conversation comment"
+		}
 		if installationID <= 0 {
 			command, reason = "", "installation id required"
 		}
@@ -133,19 +136,23 @@ func githubHandler(secret []byte, publish Publish, timeout time.Duration) http.H
 			http.Error(w, "exactly one GitHub delivery ID is required", http.StatusBadRequest)
 			return
 		}
-		var request string
-		if command == string(events.Spec) {
+		var request, action string
+		switch events.Command(command) {
+		case events.Spec:
 			// Keep the command first so an earlier literal /spec in prose isn't
 			// mistaken for the invocation after the mention is stripped.
 			request = strings.TrimSpace(command + " " + invocation.SpecGuidance(*event.Comment.Body))
-		} else {
+		case events.Implement:
+			action = event.Action
+			request = strings.TrimSpace(command + " " + invocation.ImplementGuidance(*event.Comment.Body))
+		default:
 			request, _ = invocation.RequestText(*event.Comment.Body)
 		}
 		commandEvent, err := events.NewGitHubCommand(events.GitHubCommandDetected{
 			DeliveryID: deliveryHeaders[0], InstallationID: installationID,
 			Repository: events.RepositoryRef{ID: event.Repository.ID, FullName: event.Repository.FullName},
 			Target:     events.TargetRef{Number: event.Issue.Number, IsPullRequest: event.Issue.PullRequest != nil},
-			Comment:    events.CommentRef{Kind: kind, ID: event.Comment.ID, URL: event.Comment.HTMLURL, Author: event.Comment.User.Login, Body: request, CreatedAt: event.Comment.CreatedAt},
+			Comment:    events.CommentRef{Kind: kind, Action: action, ID: event.Comment.ID, URL: event.Comment.HTMLURL, Author: event.Comment.User.Login, Body: request, CreatedAt: event.Comment.CreatedAt},
 			Sender:     event.Sender.Login, SenderUserID: event.Sender.ID, Command: events.Command(command),
 		}, time.Now())
 		if err != nil {

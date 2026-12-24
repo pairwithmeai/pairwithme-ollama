@@ -22,8 +22,9 @@ import (
 // memory. A failed refresh keeps an unexpired token. Drop forgets one installation.
 type appTokens struct {
 	appID          int64
-	repositoryID   int64  // immutable per token cache
-	readPermission string // empty only for the existing issue-reply scope
+	repositoryID   int64 // immutable per token cache
+	readPermission string
+	publication    bool // scoped to Contents write and Pull requests write
 	key            *rsa.PrivateKey
 	http           *http.Client
 	base           string
@@ -144,7 +145,9 @@ func (a *appTokens) mint(ctx context.Context, installationID int64) (string, tim
 		return "", time.Time{}, &Error{Kind: "repository_required"}
 	}
 	permissions := map[string]string{"issues": "write"}
-	if a.readPermission != "" {
+	if a.publication {
+		permissions = map[string]string{"contents": "write", "pull_requests": "write"}
+	} else if a.readPermission != "" {
 		permissions = map[string]string{a.readPermission: "read"}
 	}
 	scope, err := json.Marshal(map[string]any{"repository_ids": []int64{a.repositoryID}, "permissions": permissions})
