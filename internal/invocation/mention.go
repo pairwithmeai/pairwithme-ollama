@@ -13,10 +13,13 @@ var command = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai[\t\r\n ]+/(as
 var specToken = regexp.MustCompile(`(?i)(^|[^\pL\pN_/-])(/spec)($|[^\pL\pN_/-])`)
 var retiredCommand = regexp.MustCompile(`(?i)(^|[^\pL\pN_@])@pairwithmeai[\t\r\n ]+/plan($|[^\pL\pN_/-])`)
 
+// SpecReplyMarkerPrefix is shared by the worker encoder and invocation guard.
+const SpecReplyMarkerPrefix = "<!-- pairwithme-spec:v1 "
+
 // RequestText removes complete mentions and preserves the surrounding request.
 // Result comments cannot initiate another invocation.
 func RequestText(body string) (string, bool) {
-	if strings.HasPrefix(body, "<!-- pairwithme-result:") {
+	if strings.HasPrefix(body, "<!-- pairwithme-result:") || strings.HasPrefix(body, SpecReplyMarkerPrefix) {
 		return body, false
 	}
 	var out strings.Builder

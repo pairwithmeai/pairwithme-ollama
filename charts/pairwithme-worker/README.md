@@ -67,7 +67,15 @@ For a linked Google service account, set `serviceAccount.annotations` with `iam.
 
 Create the [shared command key](../../README.md#1-create-namespaces-and-secrets) and configure `commandKeySecretName` on both releases. Upgrade the webhook first. Wait for unsigned deliveries to drain before upgrading the worker. The worker acknowledges and discards messages with missing or invalid authentication. Both services read the key at startup. Keep the key out of the sandbox namespace.
 
-The GitHub installation token is restricted to the configured repository and Issues write permission for the issue and PR conversation endpoints. Custom GitHub REST base URLs require HTTPS. The worker separates thread content from the request and posts replies as literal text to prevent active Markdown and mentions.
+The GitHub installation token is restricted to the configured repository and Issues write permission for the issue and PR conversation endpoints. Custom GitHub REST base URLs require HTTPS. The worker separates thread content from the request.
+
+### Draft or revise an implementation spec
+
+On an authorized issue or PR conversation (not an inline review), post `@pairwithmeai /spec` for a fresh draft. Add optional prose after `/spec`, on the same line or across several lines. The worker supplies the title, description, recent discussion in chronological order, and supported references. It passes your guidance separately. The command drafts a plan; it does not edit files, run shell commands, or open a PR.
+
+To revise, post a **new** comment such as `@pairwithmeai /spec Keep the plan, but add rollback tests.` With guidance, the worker uses the newest eligible spec posted before your comment. It looks in the existing recent window of up to 52 comments and checks GitHub's bot and App attribution against the configured App ID. A human copy, a different bot, a legacy untyped reply, or a blocked/failed reply isn't a baseline. If none is eligible, the worker drafts a fresh spec using your guidance. Bare `/spec` always starts fresh.
+
+Successful specs are bounded to 12 KiB including metadata. They retain headings, lists, code, and supported GitHub citations, but do not activate mentions, model-supplied HTML, images, or external links. Blocked and failed specs have distinct labels and literal detail. The **raw Markdown body**, not the rendered GitHub view, starts with a hidden `<!-- pairwithme-spec:v1 outcome=done delivery=<id> -->` marker (`blocked` or `failed` for other terminal outcomes).
 
 ### Spec reference resolution
 
@@ -98,4 +106,15 @@ helm upgrade --install pairwithme-queue charts/pairwithme-worker \
   --namespace pairwithme -f worker-values.yaml --wait
 ```
 
-Submit an authorized `@pairwithmeai /ask ...` comment. Watch for a gVisor sandbox to start and exit, and confirm the reply comment is posted on the GitHub issue/PR with a `<!-- pairwithme-result:... -->` marker. Cold starts can take minutes. The worker acknowledges an accepted request after posting the reply (and publishing to `resultTopic` if configured). Pub/Sub is at-least-once: if a retry arrives after the comment was already posted, the worker detects the `<!-- pairwithme-result:<delivery_id> -->` marker on the thread and acknowledges without re-running inference.
+Submit an authorized `@pairwithmeai /ask ...` comment. Watch for a gVisor sandbox to start and exit, and confirm the reply is posted on the GitHub issue/PR. Check the raw comment body for the unchanged `<!-- pairwithme-result:<delivery_id> -->` marker. Cold starts can take minutes.
+
+Pub/Sub is at-least-once. If a retry finds a matching existing reply in the comments it reads, the worker acknowledges without re-running inference or posting again. For `/spec` this requires verified App attribution and the same delivery ID; during rollout, an authentic legacy marker can also suppress a retry. This is not an exactly-once guarantee for concurrent processing or replies that fall outside the lookup window. If optional result-topic publishing failed after the GitHub post, the duplicate path does not recover the missed result event.
+
+### Dev smoke test for typed `/spec` replies
+
+1. With the build deployed to dev, use an authorized test conversation. Put a same-repository code permalink in the description, a linked issue in an earlier comment, and a linked PR plus multiline guidance in the `/spec` invocation. Include an external URL as a non-fetch test.
+2. Correlate the GitHub delivery ID with the webhook publish, worker receipt, the `gvisor` sandbox start and cleanup, and the GitHub reply. Check the visible headings and citations, and verify the hidden `outcome=done` marker and App attribution in the raw GitHub API response. Confirm reference resolution stayed on the configured GitHub API.
+3. Post new revision guidance and confirm the new spec revises the prior draft. Redeliver the original webhook with its original delivery ID while its reply is still in the lookup window. Confirm the worker acknowledges the duplicate with no new sandbox or reply.
+4. Record the deployed image digest, GitHub comment URLs, and the delivery and sandbox observations in the issue or PR.
+
+`go test ./internal/worker -run TestSpecGitHubWorkflow` covers this flow at the webhook, queue-authentication, worker, and GitHub API boundaries with a simulated sandbox result. It does not replace the live dev run. The [previous dev `/spec` reply](https://github.com/pairwithmeai/pairwithme-ollama/issues/10#issuecomment-8014879662) used an untyped marker and does not verify typed replies or revisions.
