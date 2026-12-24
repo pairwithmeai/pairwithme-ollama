@@ -63,6 +63,20 @@ For a linked Google service account, set `serviceAccount.annotations` with `iam.
 
 `ollama.urlSecretName` mounts key `url` read-only in the worker. The `--ollama.url-file` flag contains only the file path. Restart the worker after changing the URL or token.
 
+### Size the gVisor sandbox pods
+
+Set `--sandbox.cpu=250m --sandbox.memory=512Mi` on the worker, or pass the same settings through Helm:
+
+```yaml
+sandbox:
+  cpu: "250m"
+  memory: "512Mi"
+```
+
+These example values set both the request and limit on newly launched `/ask`, `/spec`, and `/implement` sandbox containers. They do not change the worker or webhook Deployment's resources. You can set either independently. Omitted values keep their task defaults: `500m` CPU and `1Gi` memory for `/ask` and `/spec`, `2` CPU and `8Gi` memory for `/implement`. Use millicores or decimal cores for CPU and whole byte quantities such as `512Mi` or `1Gi` for memory.
+
+GKE Autopilot can raise requests to satisfy its minimums or CPU-to-memory ratios, so check the admitted sandbox Pod's resources before estimating savings. Test a representative `/implement` before lowering limits for all sandboxes: short comment tasks may fit while builds and tests are throttled or run out of memory.
+
 ### Upgrading authentication and sandbox transport
 
 Create the [shared command key](../../README.md#1-create-namespaces-and-secrets) and configure `commandKeySecretName` on both releases. Upgrade the webhook first. Wait for unsigned deliveries to drain before upgrading the worker. The worker acknowledges and discards messages with missing or invalid authentication. Both services read the key at startup. Keep the key out of the sandbox namespace.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +50,8 @@ type options struct {
 	Sandbox   struct {
 		Namespace string        `default:"pairwithme-sandbox" usage:"Dedicated gVisor sandbox namespace"`
 		Image     string        `required:"true" usage:"Sandbox image reference; use an immutable tag or digest"`
+		CPU       string        `usage:"Sandbox pod CPU request and limit (e.g. 250m); empty keeps task defaults"`
+		Memory    string        `usage:"Sandbox pod memory request and limit (e.g. 512Mi); empty keeps task defaults"`
 		Timeout   time.Duration `default:"10m" usage:"Maximum model task runtime, excluding pod startup"`
 		MaxTurns  int           `config:"max-turns" default:"20" usage:"Maximum model turns per request"`
 	}
@@ -157,6 +160,9 @@ func (o *options) validate() ([]int64, error) {
 	if o.Ollama.ContextWindow <= 0 || o.Ollama.MaxTokens <= 0 {
 		return nil, errors.New("--ollama.context-window and --ollama.max-tokens must be positive")
 	}
+	if err := validateSandboxResources(o.Sandbox.CPU, o.Sandbox.Memory); err != nil {
+		return nil, err
+	}
 	if o.Sandbox.MaxTurns <= 0 {
 		return nil, errors.New("--sandbox.max-turns must be positive")
 	}
@@ -188,6 +194,26 @@ func (o *options) validate() ([]int64, error) {
 	}
 	o.BaseURL = baseURL
 	return ids, nil
+}
+
+var (
+	sandboxCPUQuantity    = regexp.MustCompile(`^(?:[0-9]+m|[0-9]+(?:\.[0-9]{1,3})?)$`)
+	sandboxMemoryQuantity = regexp.MustCompile(`^[0-9]+(?:[KMGTPE]i|[kMGTPE])?$`)
+	nonzeroDigit          = regexp.MustCompile(`[1-9]`)
+)
+
+func validateSandboxResources(cpu, memory string) error {
+	if cpu != "" && (!sandboxCPUQuantity.MatchString(cpu) || !nonzeroDigit.MatchString(cpu)) {
+		return errors.New("--sandbox.cpu must be positive whole millicores (e.g. 250m) or cores with up to three decimals (e.g. 0.25)")
+	}
+	if memory != "" && (!sandboxMemoryQuantity.MatchString(memory) || !nonzeroDigit.MatchString(memory)) {
+		return errors.New("--sandbox.memory must be a positive whole byte quantity (e.g. 536870912, 512Mi or 1Gi)")
+	}
+	return nil
+}
+
+func (o *options) sandboxPod(image string) sandbox.AgentPod {
+	return sandbox.AgentPod{Image: image, CPU: o.Sandbox.CPU, Memory: o.Sandbox.Memory}
 }
 
 func ollamaBaseURL(raw string) (string, error) {
@@ -256,14 +282,14 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		SenderIDs:    senderIDs,
 		GitHub:       gh,
 		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
-			return client.Ask(ctx, o.Sandbox.Image, id, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			return client.Ask(ctx, o.sandboxPod(o.Sandbox.Image), id, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
 		},
 		Spec: func(ctx context.Context, id string, input worker.SpecInput) (sandbox.Result, error) {
 			prompt, err := worker.EncodeSpecPrompt(input)
 			if err != nil {
 				return sandbox.Result{}, fmt.Errorf("encode spec input: %w", err)
 			}
-			return client.Spec(ctx, o.Sandbox.Image, id, prompt, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			return client.Spec(ctx, o.sandboxPod(o.Sandbox.Image), id, prompt, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
 		},
 		Publish: publish,
 	}
@@ -273,7 +299,7 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 			image = o.Sandbox.Image
 		}
 		consumer.Implement = &worker.Implementation{GitHub: gh, Run: func(ctx context.Context, id, prompt string, files map[string]string, archive []byte) (sandbox.Result, error) {
-			return client.Implement(ctx, image, id, prompt, files, archive, endpoint, o.Implement.Timeout, o.Implement.MaxTurns)
+			return client.Implement(ctx, o.sandboxPod(image), id, prompt, files, archive, endpoint, o.Implement.Timeout, o.Implement.MaxTurns)
 		}}
 	}
 	return receiver.Receive(ctx, auth.Require(consumer.Handle))

@@ -145,6 +145,12 @@ spec:
             {{- end }}
             - {{ printf "--sandbox.namespace=%s" $sandboxNS | quote }}
             - {{ printf "--sandbox.image=%s" (required "sandbox.image is required" .Values.sandbox.image) | quote }}
+            {{- with .Values.sandbox.cpu }}
+            - {{ printf "--sandbox.cpu=%v" . | quote }}
+            {{- end }}
+            {{- with .Values.sandbox.memory }}
+            - {{ printf "--sandbox.memory=%v" . | quote }}
+            {{- end }}
             {{- if .Values.sandbox.maxTurns }}
             - {{ printf "--sandbox.max-turns=%d" (int .Values.sandbox.maxTurns) | quote }}
             {{- end }}
@@ -162,8 +168,8 @@ spec:
             - --ollama.token-file=/var/run/secrets/pairwithme/ollama/token
             {{- end }}
           resources:
-            requests: {cpu: 100m, memory: 128Mi}
-            limits: {memory: 512Mi}
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {memory: 64Mi}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

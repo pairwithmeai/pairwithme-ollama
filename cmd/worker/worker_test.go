@@ -29,6 +29,9 @@ func TestWorkerFlags(t *testing.T) {
 	if code := Run(ctx, append(args, "--spec.reference-timeout=20s", "--spec.reference-allowlist=other/repo=42,other/project=43"), &stdout, &stderr); code != 0 {
 		t.Fatalf("valid spec settings: exit code %d: %s", code, &stderr)
 	}
+	if code := Run(ctx, append(args, "--sandbox.cpu=250m", "--sandbox.memory=512Mi"), &stdout, &stderr); code != 0 {
+		t.Fatalf("valid sandbox resource flags: exit code %d: %s", code, &stderr)
+	}
 	for _, tc := range []struct{ flag, message string }{
 		{"--ollama.url-file=", "url-file"},
 		{"--ollama.token-secret=projects/test/secrets/tunnel-token", "versions/VERSION"},
@@ -40,6 +43,10 @@ func TestWorkerFlags(t *testing.T) {
 		{"--github.private-key-file=unused", "choose exactly one"},
 		{"--ollama.context-window=0", "context-window"},
 		{"--sandbox.max-turns=0", "max-turns"},
+		{"--sandbox.cpu=0m", "--sandbox.cpu"},
+		{"--sandbox.cpu=0.0005", "--sandbox.cpu"},
+		{"--sandbox.memory=-1Gi", "--sandbox.memory"},
+		{"--sandbox.memory=512MB", "--sandbox.memory"},
 		{"--spec.reference-timeout=0s", "reference-timeout"},
 		{"--spec.reference-timeout=5h", "ack extension"},
 		{"--spec.reference-allowlist=other/repo", "owner/repo=positive-repository-id"},
