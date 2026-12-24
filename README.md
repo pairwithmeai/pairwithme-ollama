@@ -187,6 +187,11 @@ kubectl -n pairwithme logs -l app.kubernetes.io/name=pairwithme-worker -f
 
 A successful run posts a reply comment to the issue prefixed with `<!-- pairwithme-result:<delivery_id> -->`.
 
+### Acceptance criteria
+1. The sandbox ephemeral pod is created, runs in gVisor isolation, and completes successfully.
+2. verify the note clearly distinguishes between the visible reply content and the hidden marker comment
+3. Reply comment is posted to GitHub as Markdown with mentions disabled.
+
 For a thread-based draft specification, post `@pairwithmeai /spec` in an authorized issue or PR conversation (not an inline review comment). Add optional guidance after `/spec`, including on separate lines. The worker uses the title, description, and a bounded chronological discussion.
 
 Before inference, the worker can read `https://github.com` links in the description, retained comments, and request guidance. It supports same-repository `/blob/<ref>/<path>` file links (including `#L10` and `#L10-L20`), `/issues/<number>`, and `/pull/<number>`. File excerpts cite the actual commit. Linked conversations supply the opening description and recent comments; PRs can also supply changed-file and patch excerpts. External URLs and attachments aren't fetched, and the model cannot fetch links itself. Missing or truncated references do not block the spec.
