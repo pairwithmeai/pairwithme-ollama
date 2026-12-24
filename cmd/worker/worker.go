@@ -275,6 +275,14 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		return err
 	}
 	resolver := worker.ReferenceResolver{GitHub: gh, Timeout: o.Spec.ReferenceTimeout, AllowedCrossRepo: allowlist}
+	metrics := newWorkerMetrics()
+	if address := os.Getenv("PAIRWITHME_METRICS_LISTEN"); address != "" {
+		stop, err := metrics.start(address, os.Getenv("PAIRWITHME_METRICS_TOKEN"))
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
 	consumer := worker.Consumer{
 		ResolveSpec:  resolver.Resolve,
 		RepositoryID: o.RepositoryID,
@@ -282,14 +290,18 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		SenderIDs:    senderIDs,
 		GitHub:       gh,
 		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
-			return client.Ask(ctx, o.sandboxPod(o.Sandbox.Image), id, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			return metrics.sandbox(func() (sandbox.Result, error) {
+				return client.Ask(ctx, o.sandboxPod(o.Sandbox.Image), id, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			})
 		},
 		Spec: func(ctx context.Context, id string, input worker.SpecInput) (sandbox.Result, error) {
 			prompt, err := worker.EncodeSpecPrompt(input)
 			if err != nil {
 				return sandbox.Result{}, fmt.Errorf("encode spec input: %w", err)
 			}
-			return client.Spec(ctx, o.sandboxPod(o.Sandbox.Image), id, prompt, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			return metrics.sandbox(func() (sandbox.Result, error) {
+				return client.Spec(ctx, o.sandboxPod(o.Sandbox.Image), id, prompt, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+			})
 		},
 		Publish: publish,
 	}
@@ -299,8 +311,10 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 			image = o.Sandbox.Image
 		}
 		consumer.Implement = &worker.Implementation{GitHub: gh, Run: func(ctx context.Context, id, prompt string, files map[string]string, archive []byte) (sandbox.Result, error) {
-			return client.Implement(ctx, o.sandboxPod(image), id, prompt, files, archive, endpoint, o.Implement.Timeout, o.Implement.MaxTurns)
+			return metrics.sandbox(func() (sandbox.Result, error) {
+				return client.Implement(ctx, o.sandboxPod(image), id, prompt, files, archive, endpoint, o.Implement.Timeout, o.Implement.MaxTurns)
+			})
 		}}
 	}
-	return receiver.Receive(ctx, auth.Require(consumer.Handle))
+	return receiver.Receive(ctx, auth.Require(metrics.delivery(consumer.Handle)))
 }

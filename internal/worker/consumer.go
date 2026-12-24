@@ -69,6 +69,7 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 	}
 	ctx, span := events.StartSpan(events.ExtractTrace(ctx, event), "worker.run", events.InvocationTraceAttributes(d)...)
 	defer span.End()
+	span.SetAttributes(attribute.String("worker.variant", "ollama"))
 	ctx = events.EnrichTrace(ctx, attribute.String("run.id", d.DeliveryID), attribute.String("attempt.id", span.SpanContext().SpanID().String()))
 	if message.DeliveryAttempt > 0 {
 		ctx = events.EnrichTrace(ctx, attribute.Int("attempt", message.DeliveryAttempt))
