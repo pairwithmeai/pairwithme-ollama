@@ -16,9 +16,12 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/events"
 	"github.com/jbrisbin/pairwithme/internal/messaging"
 	"github.com/jbrisbin/pairwithme/internal/queue"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 type Config struct {
+	TraceProject   string `config:"trace-project" usage:"Google Cloud project for OTLP trace export; empty disables export"`
 	CommandKeyFile string `config:"command-key-file" default:"/var/run/secrets/pairwithme/commands/key" usage:"File with a dedicated 32-byte command authentication key"`
 	Server         ServerConfig
 	GitHub         GitHubConfig `config:"github"`
@@ -53,7 +56,12 @@ func newHandler(secret []byte, publish Publish, timeout time.Duration) http.Hand
 	mux.HandleFunc("POST /webhook", func(w http.ResponseWriter, r *http.Request) {
 		ctx, span := events.StartSpan(r.Context(), "webhook.request")
 		defer span.End()
-		github(w, r.WithContext(ctx))
+		response := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		github(response, r.WithContext(ctx))
+		span.SetAttributes(attribute.Int("http.status", response.status))
+		if response.status >= 500 {
+			span.SetStatus(codes.Error, "webhook_failed")
+		}
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -61,6 +69,16 @@ func newHandler(secret []byte, publish Publish, timeout time.Duration) http.Hand
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	return mux
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
 }
 
 // Handler builds the HTTP handler for tests and embedding.

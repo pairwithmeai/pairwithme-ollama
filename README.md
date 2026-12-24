@@ -163,6 +163,21 @@ helm template pairwithme-queue ./charts/pairwithme-worker \
 
 (Or install directly with `helm upgrade --install pairwithme-queue ./charts/pairwithme-worker --namespace pairwithme -f worker-values.yaml --wait`.)
 
+## Trace GitHub jobs in Google Cloud
+
+Build and deploy the updated webhook/worker app image and sandbox images (including the separate implementation image if configured). In **both** the webhook and worker Helm releases set `tracing.project: TRACE_PROJECT_ID` (CLI: `--trace-project=TRACE_PROJECT_ID`). Omit it to disable export. Both services send batched OTLP/HTTP protobuf to `https://telemetry.googleapis.com/v1/traces` using their existing Google credentials. Sandboxes need no Google identity, additional permissions, or egress. The existing Pub/Sub command topic is unchanged; no telemetry topic is required.
+
+Enable `telemetry.googleapis.com` and `cloudtrace.googleapis.com` on the destination project. Grant each exporting workload identity `roles/telemetry.writer` and `roles/serviceusage.serviceUsageConsumer` on that project, using the same project for ingestion and quota. Operators viewing traces need Cloud Trace read access (for example `roles/cloudtrace.user`). The webhook and worker must be able to reach the Google Telemetry API over HTTPS. With GKE, prefer Workload Identity over credential files. See Google's [Telemetry API documentation](https://docs.cloud.google.com/stackdriver/docs/reference/telemetry/overview).
+
+Post an authorized GitHub `/ask`, `/spec`, or `/implement` request and find it in **Trace Explorer** using the `pairwithme.github.delivery_id` or `pairwithme.repository` attribute. The trace joins webhook receipt and Pub/Sub publish to each worker attempt. Look for:
+
+- `worker.accepted` and `worker.prepare`: delivery age, thread/context preparation, and spec reference or implementation archive work.
+- `sandbox.create`, `sandbox.start`, `sandbox.attach`, and `sandbox.cleanup`: pod lifecycle. `sandbox.agent` includes setup, inference, and export where applicable.
+- `sandbox.turn.started` and `sandbox.turn`: turn number, duration, stop reason, provider-reported token counts, and tool count. `model.request` records relay calls; `sandbox.tool` records tool names, durations, and failures. Retry, compaction and the harness's completion nudge appear as separate spans when they occur.
+- `worker.publish.*`: GitHub reply/draft/checkpoint and optional result-event publication. A redelivered command has a separate `pairwithme.attempt_id` in the same trace. `pairwithme.attempt` is present only when Pub/Sub supplies a delivery count.
+
+Spans are exported asynchronously and are not a durable job ledger. Short start spans can appear before their corresponding work finishes, but there may be an export/indexing delay or a missing span after a crash. Telemetry excludes comment bodies, prompts, reasoning, tool arguments/results, provider errors, and credentials. Export failure does not affect command acknowledgement or retry decisions.
+
 ## Verify the Deployment
 
 Check that the webhook and worker pods are running:

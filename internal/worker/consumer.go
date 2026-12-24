@@ -17,6 +17,8 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/github"
 	"github.com/jbrisbin/pairwithme/internal/queue"
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 var deliveryIDPattern = regexp.MustCompile(`^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$`)
@@ -61,22 +63,52 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		return
 	}
 	d, err := events.DecodeGitHubCommand(event)
-	if err != nil || !deliveryIDPattern.MatchString(d.DeliveryID) || d.Repository.ID != c.RepositoryID || !slices.Contains(c.SenderIDs, d.SenderUserID) || len(d.Comment.Body) > 64<<10 {
+	if err != nil || !deliveryIDPattern.MatchString(d.DeliveryID) {
 		message.Ack()
 		return
 	}
+	ctx, span := events.StartSpan(events.ExtractTrace(ctx, event), "worker.run", events.InvocationTraceAttributes(d)...)
+	defer span.End()
+	ctx = events.EnrichTrace(ctx, attribute.String("run.id", d.DeliveryID), attribute.String("attempt.id", span.SpanContext().SpanID().String()))
+	if message.DeliveryAttempt > 0 {
+		ctx = events.EnrichTrace(ctx, attribute.Int("attempt", message.DeliveryAttempt))
+	}
+	ack, nack := message.Ack, message.Nack
+	message.Ack = func() {
+		span.SetAttributes(attribute.String("queue.disposition", "ack"))
+		ack()
+	}
+	message.Nack = func() {
+		span.SetAttributes(attribute.String("queue.disposition", "retry"))
+		span.SetStatus(codes.Error, "will_retry")
+		nack()
+	}
+	if d.Repository.ID != c.RepositoryID || !slices.Contains(c.SenderIDs, d.SenderUserID) || len(d.Comment.Body) > 64<<10 {
+		span.SetAttributes(attribute.String("run.status", "refused"))
+		message.Ack()
+		return
+	}
+	var queueAge []attribute.KeyValue
+	if sent := event.Time(); !sent.IsZero() && !sent.After(time.Now()) {
+		queueAge = append(queueAge, attribute.Int64("queue.age_ms", time.Since(sent).Milliseconds()))
+		span.SetAttributes(queueAge...)
+	}
+	_, received := events.StartSpan(ctx, "worker.accepted", queueAge...)
+	received.End()
 	switch d.Command {
 	case events.Implement:
 		c.handleImplement(ctx, message, d)
 		return
 	case events.Ask:
 		if strings.TrimSpace(d.Comment.Body) == "" {
+			span.SetAttributes(attribute.String("run.status", "ignored"))
 			message.Ack()
 			return
 		}
 	case events.Spec:
 		// Inline review comments are not part of the issue conversation.
 		if d.Comment.Kind == "review" || len(d.DeliveryID) > maxSpecDeliveryIDBytes {
+			span.SetAttributes(attribute.String("run.status", "ignored"))
 			message.Ack()
 			return
 		}
@@ -86,28 +118,33 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 			return
 		}
 	default:
+		span.SetAttributes(attribute.String("run.status", "ignored"))
 		message.Ack()
 		return
 	}
 
+	prep, preparing := events.StartSpan(ctx, "worker.prepare")
+	defer preparing.End()
 	prompt := d.Comment.Body
 	var specInput SpecInput
 	if c.GitHub != nil {
-		issue, err := c.GitHub.Issue(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number)
+		issue, err := c.GitHub.Issue(prep, d.InstallationID, d.Repository.FullName, d.Target.Number)
 		if err != nil {
-			slog.WarnContext(ctx, "github issue fetch failed; will retry", "message_id", message.ID, "error", err)
+			events.SpanError(preparing, err)
+			slog.WarnContext(prep, "github issue fetch failed; will retry", "message_id", message.ID, "error", err)
 			message.Nack()
 			return
 		}
 		var comments []github.Comment
 		if d.Command == events.Spec {
 			// Leave room to exclude the invoking comment and detect overflow.
-			comments, err = c.GitHub.RecentComments(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number, issue.CommentCount, maxThreadComments+2)
+			comments, err = c.GitHub.RecentComments(prep, d.InstallationID, d.Repository.FullName, d.Target.Number, issue.CommentCount, maxThreadComments+2)
 		} else {
-			comments, err = c.GitHub.Comments(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number, maxThreadComments)
+			comments, err = c.GitHub.Comments(prep, d.InstallationID, d.Repository.FullName, d.Target.Number, maxThreadComments)
 		}
 		if err != nil {
-			slog.WarnContext(ctx, "github comments fetch failed; will retry", "message_id", message.ID, "error", err)
+			events.SpanError(preparing, err)
+			slog.WarnContext(prep, "github comments fetch failed; will retry", "message_id", message.ID, "error", err)
 			message.Nack()
 			return
 		}
@@ -119,7 +156,8 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 				duplicate = strings.HasPrefix(comment.Body, resultMarkerPrefix(d.DeliveryID))
 			}
 			if duplicate {
-				slog.InfoContext(ctx, "duplicate delivery already answered on GitHub", "delivery_id", d.DeliveryID)
+				span.SetAttributes(attribute.Bool("duplicate", true), attribute.String("run.status", "duplicate"))
+				slog.InfoContext(prep, "duplicate delivery already answered on GitHub", "delivery_id", d.DeliveryID)
 				message.Ack()
 				return
 			}
@@ -131,11 +169,14 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		}
 	}
 
+	if d.Command == events.Spec && c.ResolveSpec != nil {
+		refs, resolving := events.StartSpan(prep, "worker.resolve_references")
+		specInput.References = c.ResolveSpec(refs, specInput)
+		resolving.End()
+	}
+	preparing.End()
 	var result sandbox.Result
 	if d.Command == events.Spec {
-		if c.ResolveSpec != nil {
-			specInput.References = c.ResolveSpec(ctx, specInput)
-		}
 		result, err = c.Spec(ctx, d.DeliveryID, specInput)
 	} else {
 		result, err = c.Ask(ctx, d.DeliveryID, prompt)
@@ -157,13 +198,17 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		} else {
 			reply = formatGitHubReply(d.DeliveryID, result)
 		}
-		if _, err := c.GitHub.CreateComment(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number, reply); err != nil {
-			slog.WarnContext(ctx, "github comment post failed; will retry", "message_id", message.ID, "error", err)
+		publication, publishing := events.StartSpan(ctx, "worker.publish.reply")
+		_, err := c.GitHub.CreateComment(publication, d.InstallationID, d.Repository.FullName, d.Target.Number, reply)
+		events.EndSpan(publishing, err)
+		if err != nil {
+			slog.WarnContext(publication, "github comment post failed; will retry", "message_id", message.ID, "error", err)
 			message.Nack()
 			return
 		}
 	}
 
+	span.SetAttributes(events.SafeTraceAttributes(attribute.String("run.status", result.Outcome))...)
 	if c.Publish != nil {
 		if err := c.publishResult(ctx, d, result); err != nil {
 			slog.WarnContext(ctx, "sandbox result publish failed; will retry", "message_id", message.ID, "error", err)
@@ -310,12 +355,15 @@ func (c Consumer) publishResult(ctx context.Context, d events.GitHubCommandDetec
 	return c.publishResultEvent(ctx, d.DeliveryID, kind, payload)
 }
 
-func (c Consumer) publishResultEvent(ctx context.Context, id, kind string, payload any) error {
+func (c Consumer) publishResultEvent(ctx context.Context, id, kind string, payload any) (err error) {
+	ctx, span := events.StartSpan(ctx, "worker.publish.result")
+	defer func() { events.EndSpan(span, err) }()
 	event := cloudevents.NewEvent()
 	event.SetID(id)
 	event.SetSource("pairwithme/worker")
 	event.SetType(kind)
 	event.SetTime(time.Now().UTC())
+	events.InjectTrace(ctx, &event)
 	if err := event.SetData(cloudevents.ApplicationJSON, payload); err != nil {
 		return fmt.Errorf("encode sandbox result: %w", err)
 	}

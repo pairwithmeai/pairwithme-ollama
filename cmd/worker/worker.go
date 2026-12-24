@@ -18,11 +18,13 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/queue"
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
 	"github.com/jbrisbin/pairwithme/internal/secrets"
+	"github.com/jbrisbin/pairwithme/internal/telemetry"
 	"github.com/jbrisbin/pairwithme/internal/worker"
 	"github.com/spf13/pflag"
 )
 
 type options struct {
+	TraceProject   string `config:"trace-project" usage:"Google Cloud project for OTLP trace export; empty disables export"`
 	CommandKeyFile string `config:"command-key-file" default:"/var/run/secrets/pairwithme/commands/key" usage:"File with a dedicated 32-byte command authentication key"`
 	BaseURL        string `config:"-"`
 	GCP            struct {
@@ -106,6 +108,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if ctx.Err() != nil {
 		return 0
 	}
+	shutdown, err := telemetry.Start(ctx, "pairwithme-worker", opts.TraceProject, opts.GCP.CredentialsFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "worker tracing: %v\n", err)
+		return 1
+	}
+	defer shutdown()
 	if err := serve(ctx, opts, ids); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(stderr, "worker: %v\n", err)
 		return 1

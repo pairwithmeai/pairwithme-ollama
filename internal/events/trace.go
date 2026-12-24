@@ -23,15 +23,15 @@ import (
 //	webhook.request
 //	└─ webhook.publish ──(Pub/Sub, CloudEvent traceparent)──▶ worker.run
 //	                                                          ├─ worker.prepare
-//	                                                          ├─ sandbox.run ──(Task.traceparent)──▶ sandbox.agent
-//	                                                          │  └─ sandbox.start                    └─ sandbox.turn
-//	                                                          │                                         ├─ sandbox.tool
-//	                                                          │                                         └─ model.request (model proxy)
+//	                                                          ├─ sandbox.run
+//	                                                          │  ├─ sandbox.start / sandbox.cleanup
+//	                                                          │  └─ sandbox.agent
+//	                                                          │     ├─ sandbox.turn.started / sandbox.turn / sandbox.tool
+//	                                                          │     └─ model.request (worker-side relay)
 //	                                                          └─ worker.publish
 //
-// Sandbox pods have no route to the trace backend. The sandbox agent reports
-// finished spans on its stdout protocol and the worker exports them with the
-// agent's span IDs, so model proxy spans parent correctly under their turn.
+// Sandbox pods have no route to the trace backend. The worker constructs spans
+// from lifecycle records received over the private sandbox stdout protocol.
 
 // Only W3C trace context crosses durable boundaries. In particular, baggage,
 // request headers, payloads and model input are never copied into telemetry.
@@ -85,37 +85,46 @@ var traceAttributes = map[string]struct {
 	export string
 	kind   attrKind
 }{
-	"delivery.id":      {"pairwithme.github.delivery_id", kindID},
-	"run.id":           {"pairwithme.run_id", kindID},
-	"attempt":          {"pairwithme.attempt", kindCount},
-	"repository.id":    {"pairwithme.repository_id", kindCount},
-	"installation.id":  {"pairwithme.installation_id", kindCount},
-	"refusal.reason":   {"pairwithme.refusal_reason", kindRefusalReason},
-	"issue.number":     {"pairwithme.issue_number", kindCount},
-	"comment.id":       {"pairwithme.github.comment_id", kindCount},
-	"command":          {"pairwithme.command", kindID},
-	"run.status":       {"pairwithme.run.status", kindID},
-	"duplicate":        {"pairwithme.duplicate", kindBool},
-	"base.sha":         {"pairwithme.base_sha", kindID},
-	"sandbox.language": {"pairwithme.sandbox.language", kindID},
-	"sandbox.outcome":  {"pairwithme.sandbox.outcome", kindID},
-	"blocked.reason":   {"pairwithme.blocked_reason", kindID},
-	"cache.restore":    {"pairwithme.cache.restore", kindID},
-	"changes":          {"pairwithme.changes", kindCount},
-	"turns":            {"pairwithme.turns", kindCount},
-	"tool_calls":       {"pairwithme.tool_calls", kindCount},
-	"turn.number":      {"pairwithme.turn.number", kindCount},
-	"turn.tool_calls":  {"pairwithme.turn.tool_calls", kindCount},
-	"turn.stop_reason": {"pairwithme.turn.stop_reason", kindID},
-	"tool.name":        {"pairwithme.tool.name", kindID},
-	"tool.summary":     {"pairwithme.tool.summary", kindText},
-	"tool.error":       {"pairwithme.tool.error", kindBool},
-	"tokens.input":     {"pairwithme.tokens.input", kindCount},
-	"tokens.cached":    {"pairwithme.tokens.cached_input", kindCount},
-	"tokens.output":    {"pairwithme.tokens.output", kindCount},
-	"milli_credits":    {"pairwithme.milli_credits", kindCount},
-	"model.endpoint":   {"pairwithme.model.endpoint", kindID},
-	"http.status":      {"http.response.status_code", kindCount},
+	"delivery.id":       {"pairwithme.github.delivery_id", kindID},
+	"run.id":            {"pairwithme.run_id", kindID},
+	"attempt":           {"pairwithme.attempt", kindCount},
+	"attempt.id":        {"pairwithme.attempt_id", kindID},
+	"repository.id":     {"pairwithme.repository_id", kindCount},
+	"repository.name":   {"pairwithme.repository", kindID},
+	"installation.id":   {"pairwithme.installation_id", kindCount},
+	"refusal.reason":    {"pairwithme.refusal_reason", kindRefusalReason},
+	"issue.number":      {"pairwithme.issue_number", kindCount},
+	"comment.id":        {"pairwithme.github.comment_id", kindCount},
+	"command":           {"pairwithme.command", kindID},
+	"run.status":        {"pairwithme.run.status", kindID},
+	"queue.disposition": {"pairwithme.queue.disposition", kindID},
+	"queue.age_ms":      {"pairwithme.queue.age_ms", kindCount},
+	"duplicate":         {"pairwithme.duplicate", kindBool},
+	"base.sha":          {"pairwithme.base_sha", kindID},
+	"sandbox.language":  {"pairwithme.sandbox.language", kindID},
+	"sandbox.outcome":   {"pairwithme.sandbox.outcome", kindID},
+	"sandbox.failure":   {"pairwithme.sandbox.failure", kindID},
+	"blocked.reason":    {"pairwithme.blocked_reason", kindID},
+	"cache.restore":     {"pairwithme.cache.restore", kindID},
+	"changes":           {"pairwithme.changes", kindCount},
+	"turns":             {"pairwithme.turns", kindCount},
+	"max_turns":         {"pairwithme.max_turns", kindCount},
+	"tool_calls":        {"pairwithme.tool_calls", kindCount},
+	"turn.number":       {"pairwithme.turn.number", kindCount},
+	"turn.tool_calls":   {"pairwithme.turn.tool_calls", kindCount},
+	"turn.duration_ms":  {"pairwithme.turn.duration_ms", kindCount},
+	"model.call":        {"pairwithme.model.call", kindCount},
+	"retry.number":      {"pairwithme.retry.number", kindCount},
+	"turn.stop_reason":  {"pairwithme.turn.stop_reason", kindID},
+	"tool.name":         {"pairwithme.tool.name", kindID},
+	"tool.summary":      {"pairwithme.tool.summary", kindText},
+	"tool.error":        {"pairwithme.tool.error", kindBool},
+	"tokens.input":      {"pairwithme.tokens.input", kindCount},
+	"tokens.cached":     {"pairwithme.tokens.cached_input", kindCount},
+	"tokens.output":     {"pairwithme.tokens.output", kindCount},
+	"milli_credits":     {"pairwithme.milli_credits", kindCount},
+	"model.endpoint":    {"pairwithme.model.endpoint", kindID},
+	"http.status":       {"http.response.status_code", kindCount},
 }
 
 // MaxTraceText bounds kindText values, in bytes.
@@ -179,9 +188,13 @@ func EnrichTrace(ctx context.Context, attrs ...attribute.KeyValue) context.Conte
 // StartSpan copies known safe coordinates to children. Names are constants at
 // call sites, never issue titles, URLs, prompts or provider responses.
 func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
+	return StartSpanAt(ctx, name, time.Time{}, attrs...)
+}
+
+func StartSpanAt(ctx context.Context, name string, start time.Time, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
 	known, _ := ctx.Value(traceAttributesKey{}).([]attribute.KeyValue)
 	all := append(append([]attribute.KeyValue(nil), known...), SafeTraceAttributes(attrs...)...)
-	ctx, span := otel.Tracer("pairwithme/workflow").Start(ctx, name, trace.WithAttributes(all...))
+	ctx, span := otel.Tracer("pairwithme/workflow").Start(ctx, name, trace.WithTimestamp(start), trace.WithAttributes(all...))
 	return context.WithValue(ctx, traceAttributesKey{}, all), span
 }
 
@@ -244,7 +257,7 @@ func EndSpan(span trace.Span, err error) {
 }
 
 func InvocationTraceAttributes(d GitHubCommandDetected) []attribute.KeyValue {
-	return SafeTraceAttributes(attribute.String("delivery.id", d.DeliveryID), attribute.Int64("repository.id", d.Repository.ID), attribute.Int64("installation.id", d.InstallationID), attribute.Int64("issue.number", d.Target.Number), attribute.Int64("comment.id", d.Comment.ID), attribute.String("command", string(d.Command)))
+	return SafeTraceAttributes(attribute.String("delivery.id", d.DeliveryID), attribute.Int64("repository.id", d.Repository.ID), attribute.String("repository.name", d.Repository.FullName), attribute.Int64("installation.id", d.InstallationID), attribute.Int64("issue.number", d.Target.Number), attribute.Int64("comment.id", d.Comment.ID), attribute.String("command", string(d.Command)))
 }
 
 // TraceLogHandler adds Cloud Logging correlation only to context-aware logs.

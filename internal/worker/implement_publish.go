@@ -83,7 +83,9 @@ func (r implementationRun) readyComment(comment github.Comment) (implementationR
 	return implementationReady{record, comment}, true
 }
 
-func (r implementationRun) checkpoint(ctx context.Context, id int64, record implementationCheckpoint) error {
+func (r implementationRun) checkpoint(ctx context.Context, id int64, record implementationCheckpoint) (err error) {
+	ctx, span := events.StartSpan(ctx, "worker.publish.checkpoint")
+	defer func() { events.EndSpan(span, err) }()
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -134,7 +136,9 @@ func (r implementationRun) matchesPR(pr github.ImplementationPR, ready implement
 		pr.Head.SHA == ready.Commit && strings.HasPrefix(pr.Body, r.prMarker(ready.Commit)+"\n\n")
 }
 
-func (r implementationRun) publish(ctx context.Context, ready implementationReady, ref string, pr *github.ImplementationPR) (*implementationResult, error) {
+func (r implementationRun) publish(ctx context.Context, ready implementationReady, ref string, pr *github.ImplementationPR) (result *implementationResult, err error) {
+	ctx, span := events.StartSpan(ctx, "worker.publish.draft")
+	defer func() { events.EndSpan(span, err) }()
 	ctx, cancel := context.WithTimeout(ctx, implementationPublishTimeout)
 	defer cancel()
 	inst, repo := r.d.InstallationID, r.d.Repository.FullName
@@ -196,7 +200,9 @@ func (r implementationRun) publish(ctx context.Context, ready implementationRead
 			pr = &prs[0]
 		} else {
 			body := r.prMarker(ready.Commit) + "\n\n" + ready.Narrative + fmt.Sprintf("\n\nCloses #%d.\n\n", r.d.Target.Number) + ready.Provenance
-			created, err := r.GitHub.CreateImplementationPR(ctx, inst, repo, r.branch, ready.Base.Branch, ready.Title, body)
+			create, creating := events.StartSpan(ctx, "worker.publish.pull_request")
+			created, err := r.GitHub.CreateImplementationPR(create, inst, repo, r.branch, ready.Base.Branch, ready.Title, body)
+			events.EndSpan(creating, err)
 			if errors.Is(err, github.ErrImplementationConflict) {
 				prs, lookupErr := r.GitHub.ImplementationPRs(ctx, inst, repo, r.branch)
 				if lookupErr != nil {
@@ -224,7 +230,9 @@ func (r implementationRun) publish(ctx context.Context, ready implementationRead
 	return r.finish(ctx, id, implementationResult{Outcome: outcome, PullRequestURL: pr.HTMLURL}, body)
 }
 
-func (r implementationRun) finish(ctx context.Context, id int64, result implementationResult, body string) (*implementationResult, error) {
+func (r implementationRun) finish(ctx context.Context, id int64, result implementationResult, body string) (final *implementationResult, err error) {
+	ctx, span := events.StartSpan(ctx, "worker.publish.reply")
+	defer func() { events.EndSpan(span, err) }()
 	d := r.d
 	body = r.marker("terminal") + "\n\n" + body
 	if id > 0 {

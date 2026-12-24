@@ -116,6 +116,9 @@ spec:
           args:
             - worker
             - {{ printf "--gcp.project=%s" (required "gcpProject is required" .Values.gcpProject) | quote }}
+            {{- with .Values.tracing.project }}
+            - {{ printf "--trace-project=%s" . | quote }}
+            {{- end }}
             - {{ printf "--pubsub.subscription=%s" (required "subscription is required" .Values.subscription) | quote }}
             {{- if .Values.resultTopic }}
             - {{ printf "--result-topic=%s" .Values.resultTopic | quote }}
