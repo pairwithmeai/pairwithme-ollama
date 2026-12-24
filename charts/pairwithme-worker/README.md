@@ -63,6 +63,12 @@ For a linked Google service account, set `serviceAccount.annotations` with `iam.
 
 `ollama.urlSecretName` mounts key `url` read-only in the worker. The `--ollama.url-file` flag contains only the file path. Restart the worker after changing the URL or token.
 
+### Expose worker metrics to the platform
+
+Set `metrics.secretName` to an existing Kubernetes Secret in the worker namespace with a `token` key (at least 32 characters). The chart enables `GET /metrics` on `<worker-deployment>-metrics:9091` as an internal ClusterIP Service. Configure the platform to send `Authorization: Bearer <token>`. Do not expose this endpoint through a public Ingress. Restrict access to the platform; use TLS or a service mesh on untrusted networks. For local testing, port-forward the Service. An empty `metrics.secretName` leaves the listener and Service disabled.
+
+The JSON response reports one process's delivery and sandbox job counters and reset time. It does not contain job content or IDs. When trace export is enabled, new `worker.run` spans carry `pairwithme.worker.variant=ollama` so the platform can distinguish them from other workers in a shared trace project.
+
 ### Size the gVisor sandbox pods
 
 Set `--sandbox.cpu=250m --sandbox.memory=512Mi` on the worker, or pass the same settings through Helm:

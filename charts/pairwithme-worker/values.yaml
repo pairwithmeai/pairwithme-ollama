@@ -5,6 +5,8 @@ serviceAccount:
 gcpProject: ""
 tracing:
   project: "" # Google Cloud destination project for OTLP traces; empty disables export
+metrics:
+  secretName: "" # existing Secret with key token; empty disables the internal endpoint
 subscription: ""
 resultTopic: "" # optional Pub/Sub topic for sandbox results
 repositoryID: ""

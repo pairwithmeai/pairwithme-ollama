@@ -4,9 +4,5 @@
 .DS_Store
 
 # Local Helm deployment overrides. Keep chart defaults in version control.
-/charts/*/values-*.yaml
-/charts/*/values-*.yml
-/charts/*/values.*.yaml
-/charts/*/values.*.yml
-*-values.yaml
-*-values.yml
+charts/pairwithme-webhook/values-pairwithme-*.yaml
+charts/pairwithme-worker/values-pairwithme-*.yaml

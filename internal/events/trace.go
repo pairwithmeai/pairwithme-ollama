@@ -87,6 +87,7 @@ var traceAttributes = map[string]struct {
 }{
 	"delivery.id":       {"pairwithme.github.delivery_id", kindID},
 	"run.id":            {"pairwithme.run_id", kindID},
+	"worker.variant":    {"pairwithme.worker.variant", kindID},
 	"attempt":           {"pairwithme.attempt", kindCount},
 	"attempt.id":        {"pairwithme.attempt_id", kindID},
 	"repository.id":     {"pairwithme.repository_id", kindCount},

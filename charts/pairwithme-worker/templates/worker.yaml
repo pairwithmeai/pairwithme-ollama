@@ -167,6 +167,17 @@ spec:
             {{- else }}
             - --ollama.token-file=/var/run/secrets/pairwithme/ollama/token
             {{- end }}
+          {{- with .Values.metrics.secretName }}
+          ports:
+            - {name: metrics, containerPort: 9091}
+          env:
+            - {name: PAIRWITHME_METRICS_LISTEN, value: ":9091"}
+            - name: PAIRWITHME_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: token
+          {{- end }}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 64Mi}
@@ -220,3 +231,17 @@ spec:
             items:
               - {key: private-key.pem, path: private-key.pem}
         {{- end }}
+{{- if .Values.metrics.secretName }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ $name }}
+    app.kubernetes.io/name: pairwithme-worker
+  ports:
+    - {name: metrics, port: 9091, targetPort: metrics}
+{{- end }}
