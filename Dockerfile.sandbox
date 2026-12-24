@@ -17,6 +17,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/sandbox-agent/ ./cmd/sandbox-agent/
 COPY internal/sandbox/ ./internal/sandbox/
+COPY internal/events/ ./internal/events/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/sandbox-agent ./cmd/sandbox-agent
 
 FROM ${GO_IMAGE} AS gopls
