@@ -16,6 +16,10 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/jbrisbin/pairwithme/internal/events"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Ask runs a comment-only question task.
@@ -59,6 +63,14 @@ func (c *Client) inferForComment(ctx context.Context, image, id, prompt, instruc
 }
 
 func (c *Client) runTask(ctx context.Context, pod AgentPod, task Task, archive io.Reader, endpoint Endpoint, timeout time.Duration) (Result, error) {
+	return c.runObservedTask(ctx, pod, task, archive, endpoint, timeout, nil)
+}
+
+func (c *Client) runObservedTask(ctx context.Context, pod AgentPod, task Task, archive io.Reader, endpoint Endpoint, timeout time.Duration, progress func(Progress) error) (result Result, err error) {
+	ctx, span := events.StartSpan(ctx, "sandbox.run", attribute.String("run.id", task.RunID), attribute.Int("max_turns", task.MaxTurns))
+	defer func() { traceResult(span, result); events.EndSpan(span, err) }()
+	dashboardRun := progress != nil
+	task.ReportProgress = task.ReportProgress || span.IsRecording()
 	idHash := sha256.Sum256([]byte(task.RunID))
 	name := fmt.Sprintf("pwm-%x", idHash[:16])
 	grace := time.Minute
@@ -66,7 +78,10 @@ func (c *Client) runTask(ctx context.Context, pod AgentPod, task Task, archive i
 		grace = 3 * time.Minute // includes agent export and the terminal frame
 	}
 	pod.Name, pod.Deadline = name, timeout+10*time.Minute+grace
-	if _, err := c.CreatePod(ctx, pod.Manifest()); err != nil {
+	create, creating := events.StartSpan(ctx, "sandbox.create")
+	_, err = c.CreatePod(create, pod.Manifest())
+	events.EndSpan(creating, err)
+	if err != nil {
 		var status *StatusError
 		if errors.As(err, &status) && status.Status == http.StatusConflict {
 			// A redelivery can find the previous pod after a worker crash.
@@ -78,28 +93,43 @@ func (c *Client) runTask(ctx context.Context, pod AgentPod, task Task, archive i
 		return Result{}, fmt.Errorf("create sandbox: %w", err)
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if err := c.DeletePod(cleanup, name); err != nil {
+		cleanup, cleaning := events.StartSpan(cleanup, "sandbox.cleanup")
+		err := c.DeletePod(cleanup, name)
+		events.EndSpan(cleaning, err)
+		if err != nil {
 			slog.Warn("sandbox cleanup failed", "pod", name, "error", err)
 		}
 	}()
 	start, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	err := c.WaitRunning(start, name, "agent")
+	start, starting := events.StartSpan(start, "sandbox.start")
+	err = c.WaitRunning(start, name, "agent")
+	events.EndSpan(starting, err)
 	cancel()
 	if err != nil {
 		return Result{}, err
 	}
 	run, cancel := context.WithTimeout(ctx, timeout+grace)
 	defer cancel()
-	stream, err := c.Attach(run, name, "agent")
+	attach, attaching := events.StartSpan(run, "sandbox.attach")
+	stream, err := c.Attach(attach, name, "agent")
+	events.EndSpan(attaching, err)
 	if err != nil {
 		return Result{}, err
 	}
 	defer stream.Close()
 	stop := context.AfterFunc(run, func() { _ = stream.Close() })
 	defer stop()
-	events, err := StartEvents(stream)
+	if progress != nil {
+		if err := progress(Progress{Phase: "connected"}); err != nil {
+			return Result{}, err
+		}
+	}
+	// Only the worker converts sandbox progress into children of this span.
+	agent, running := events.StartSpan(run, "sandbox.agent")
+	defer func() { traceResult(running, result); events.EndSpan(running, err) }()
+	wire, err := StartEvents(stream)
 	if err != nil {
 		return Result{}, err
 	}
@@ -109,7 +139,24 @@ func (c *Client) runTask(ctx context.Context, pod AgentPod, task Task, archive i
 	if _, err := io.CopyN(stream, archive, task.ArchiveSize); err != nil {
 		return Result{}, fmt.Errorf("write sandbox archive: %w", err)
 	}
-	result, err := readTaskResult(stream, events, endpoint.relay(run, stream, task.MaxTurns))
+	chat := endpoint.relay(agent, stream, task.MaxTurns)
+	if running.IsRecording() {
+		tracker := &progressTrace{ctx: agent, maxTurns: task.MaxTurns, stages: make(map[string]trace.Span)}
+		defer tracker.finish()
+		next := progress
+		progress = func(p Progress) error {
+			tracker.observe(p)
+			if next != nil {
+				return next(p)
+			}
+			return nil
+		}
+		chat = endpoint.relayObserved(stream, task.MaxTurns, tracker.modelContext)
+	}
+	result, err = readObservedResult(stream, wire, chat, progress)
+	if dashboardRun && errors.Is(err, errModelCallLimit) {
+		return Result{Outcome: OutcomeFailed, Failure: FailureModelLimit}, nil
+	}
 	if task.Export && err != nil {
 		if errors.Is(err, errModelCallLimit) {
 			return Result{Outcome: OutcomeFailed, Failure: FailureModelLimit}, nil
@@ -134,6 +181,10 @@ func emptyArchive() ([]byte, error) {
 }
 
 func readTaskResult(r io.Reader, events *EventStream, chat func([]byte) error) (Result, error) {
+	return readObservedResult(r, events, chat, nil)
+}
+
+func readObservedResult(r io.Reader, events *EventStream, chat func([]byte) error, progress func(Progress) error) (Result, error) {
 	lines := bufio.NewScanner(r)
 	lines.Buffer(make([]byte, 4096), MaxEventLineBytes)
 	for lines.Scan() {
@@ -149,6 +200,20 @@ func readTaskResult(r io.Reader, events *EventStream, chat func([]byte) error) (
 				return Result{}, err
 			}
 			continue
+		}
+		if progress != nil {
+			var p *Progress
+			switch event.Type {
+			case EventProgress:
+				p = event.Progress
+			case EventHeartbeat:
+				p = &Progress{Phase: "heartbeat"}
+			}
+			if p != nil {
+				if err := progress(*p); err != nil {
+					return Result{}, err
+				}
+			}
 		}
 		if event.Type != EventResult {
 			continue

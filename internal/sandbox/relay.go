@@ -9,6 +9,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/jbrisbin/pairwithme/internal/events"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Endpoint stays in the worker. Never serialize tunnel credentials into a Task.
@@ -31,14 +36,28 @@ type ChatReply struct {
 // Treat even a fabricated pod stdout event as untrusted. The worker owns
 // the destination, route, headers, model, generation limit and call budget.
 func (e Endpoint) relay(ctx context.Context, w io.Writer, remaining int) func([]byte) error {
+	return e.relayObserved(w, remaining, func() context.Context { return ctx })
+}
+
+func (e Endpoint) relayObserved(w io.Writer, remaining int, parent func() context.Context) func([]byte) error {
 	enc := json.NewEncoder(w)
+	calls := 0
 	return func(body []byte) error {
+		calls++
+		model, span := events.StartSpan(parent(), "model.request", attribute.Int("model.call", calls))
+		defer span.End()
 		if remaining <= 0 {
+			span.SetStatus(codes.Error, "call_limit")
 			return errModelCallLimit
 		}
 		remaining--
-		ok := e.stream(ctx, body, enc)
-		return enc.Encode(ChatReply{Done: true, Failed: !ok})
+		ok := e.stream(model, body, enc)
+		if !ok {
+			span.SetStatus(codes.Error, "model_request_failed")
+		}
+		err := enc.Encode(ChatReply{Done: true, Failed: !ok})
+		events.SpanError(span, err)
+		return err
 	}
 }
 
@@ -70,6 +89,7 @@ func (e Endpoint) stream(ctx context.Context, body []byte, enc *json.Encoder) bo
 		return false
 	}
 	defer resp.Body.Close()
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("http.status", resp.StatusCode))
 	// Never forward gateway errors, headers, redirect locations or diagnostics.
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		return false

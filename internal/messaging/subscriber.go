@@ -71,6 +71,10 @@ func newSubscriber(client *pubsub.Client, cfg SubscriberConfig) *Subscriber {
 func (s *Subscriber) Close() error { return s.client.Close() }
 func (s *Subscriber) Receive(ctx context.Context, handle func(context.Context, queue.Message)) error {
 	return s.subscription.Receive(ctx, func(ctx context.Context, message *pubsub.Message) {
-		handle(ctx, queue.Message{ID: message.ID, Data: message.Data, Attributes: message.Attributes, Ack: message.Ack, Nack: message.Nack})
+		attempt := 0
+		if message.DeliveryAttempt != nil {
+			attempt = *message.DeliveryAttempt
+		}
+		handle(ctx, queue.Message{ID: message.ID, DeliveryAttempt: attempt, Data: message.Data, Attributes: message.Attributes, Ack: message.Ack, Nack: message.Nack})
 	})
 }

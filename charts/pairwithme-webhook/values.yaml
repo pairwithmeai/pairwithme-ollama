@@ -19,6 +19,8 @@ gcp:
   credentialsSecret:
     name: ""
     key: credentials.json
+tracing:
+  project: "" # Google Cloud destination project for OTLP traces; empty disables export
 pubsub:
   topic: pairwithme.commands
 webhookSecret:

@@ -55,6 +55,9 @@ spec:
           args:
             - webhook
             - {{ printf "--gcp.project=%s" (required "gcp.project is required" .Values.gcp.project) | quote }}
+            {{- with .Values.tracing.project }}
+            - {{ printf "--trace-project=%s" . | quote }}
+            {{- end }}
             - {{ printf "--pubsub.topic=%s" (required "pubsub.topic is required" .Values.pubsub.topic) | quote }}
             - --github.webhook-secret-file=/var/run/secrets/pairwithme/github/webhook-secret
             {{- if $credentials.name }}

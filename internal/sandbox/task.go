@@ -11,16 +11,17 @@ package sandbox
 
 // Task is everything one sandbox run needs besides the source archive.
 type Task struct {
-	RunID        string            `json:"run_id"`
-	Prompt       string            `json:"prompt"`
-	Instructions string            `json:"instructions"`
-	Context      map[string]string `json:"context,omitempty"` // file name -> content, written under /work/context
-	Model        Model             `json:"model"`
-	Tools        []string          `json:"tools"`
-	Thinking     string            `json:"thinking,omitempty"`
-	Export       bool              `json:"export,omitempty"`
-	TimeoutSecs  int               `json:"timeout_secs"`
-	MaxTurns     int               `json:"max_turns,omitempty"`
+	RunID          string            `json:"run_id"`
+	Prompt         string            `json:"prompt"`
+	Instructions   string            `json:"instructions"`
+	Context        map[string]string `json:"context,omitempty"` // file name -> content, written under /work/context
+	Model          Model             `json:"model"`
+	Tools          []string          `json:"tools"`
+	Thinking       string            `json:"thinking,omitempty"`
+	Export         bool              `json:"export,omitempty"`
+	ReportProgress bool              `json:"report_progress,omitempty"`
+	TimeoutSecs    int               `json:"timeout_secs"`
+	MaxTurns       int               `json:"max_turns,omitempty"`
 
 	ArchiveSize   int64  `json:"archive_size"`
 	ArchiveSHA256 string `json:"archive_sha256"`
@@ -42,15 +43,32 @@ const (
 	EventLog       = "log"
 	EventHeartbeat = "heartbeat"
 	EventResult    = "result"
+	EventProgress  = "progress"
 )
+
+// Progress contains lifecycle metadata only, never model text or tool arguments.
+type Progress struct {
+	Phase        string `json:"phase"`
+	Turn         int    `json:"turn,omitempty"`
+	DurationMS   int64  `json:"duration_ms,omitempty"`
+	Tool         string `json:"tool,omitempty"`
+	ToolCalls    int    `json:"tool_calls,omitempty"`
+	StopReason   string `json:"stop_reason,omitempty"`
+	InputTokens  int64  `json:"input_tokens,omitempty"`
+	CacheTokens  int64  `json:"cached_tokens,omitempty"`
+	OutputTokens int64  `json:"output_tokens,omitempty"`
+	Attempt      int    `json:"attempt,omitempty"`
+	Failed       bool   `json:"failed,omitempty"`
+}
 
 // Event is one stdout line from the sandbox agent.
 type Event struct {
-	Chat     []byte  `json:"chat,omitempty"`
-	Activity string  `json:"activity,omitempty"` // only tool execution starts
-	Type     string  `json:"type"`               // chat, log, heartbeat or result
-	Msg      string  `json:"msg,omitempty"`
-	Result   *Result `json:"result,omitempty"`
+	Chat     []byte    `json:"chat,omitempty"`
+	Activity string    `json:"activity,omitempty"` // only tool execution starts
+	Type     string    `json:"type"`               // chat, log, heartbeat or result
+	Msg      string    `json:"msg,omitempty"`
+	Result   *Result   `json:"result,omitempty"`
+	Progress *Progress `json:"progress,omitempty"`
 }
 
 // Outcomes reported in Result.Outcome.

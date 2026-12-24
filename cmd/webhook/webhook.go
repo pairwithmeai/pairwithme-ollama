@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/jbrisbin/pairwithme/internal/config"
+	"github.com/jbrisbin/pairwithme/internal/telemetry"
 	"github.com/jbrisbin/pairwithme/internal/webhook"
 	"github.com/spf13/pflag"
 )
@@ -49,6 +50,15 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "webhook: %v\n", err)
 		return 2
 	}
+	if ctx.Err() != nil {
+		return 0
+	}
+	shutdown, err := telemetry.Start(ctx, "pairwithme-webhook", cfg.TraceProject, cfg.GCP.CredentialsFile)
+	if err != nil {
+		fmt.Fprintf(stderr, "webhook tracing: %v\n", err)
+		return 1
+	}
+	defer shutdown()
 	if err := webhook.New(cfg).Run(ctx); err != nil {
 		fmt.Fprintf(stderr, "webhook: %v\n", err)
 		return 1

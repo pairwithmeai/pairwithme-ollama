@@ -16,6 +16,8 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/invocation"
 	"github.com/jbrisbin/pairwithme/internal/queue"
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -56,6 +58,7 @@ type implementationRun struct {
 
 func (c Consumer) handleImplement(ctx context.Context, msg queue.Message, d events.GitHubCommandDetected) {
 	if c.Implement == nil || d.Comment.Kind != "issue" || d.Comment.Action != "created" || !validSpecDeliveryID(d.DeliveryID) || !github.ValidReferenceRepository(d.Repository.FullName) {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("run.status", "refused"))
 		msg.Ack()
 		return
 	}
@@ -67,6 +70,9 @@ func (c Consumer) handleImplement(ctx context.Context, msg queue.Message, d even
 	hash := sha256.Sum256([]byte(d.DeliveryID))
 	run := implementationRun{c.Implement, d, c.GitHubAppID, fmt.Sprintf("pairwithme/issue-%d-%x", d.Target.Number, hash[:16])}
 	result, err := run.execute(ctx)
+	if result != nil {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("run.status", result.Outcome))
+	}
 	if err == nil && result != nil && c.Publish != nil {
 		err = c.publishImplementationResult(ctx, d, *result)
 	}
@@ -93,11 +99,13 @@ func (r implementationRun) thread(ctx context.Context) (github.Issue, []github.C
 	return issue, comments, err
 }
 
-func (r implementationRun) execute(ctx context.Context) (*implementationResult, error) {
+func (r implementationRun) execute(ctx context.Context) (final *implementationResult, err error) {
 	d, gh := r.d, r.GitHub
 	inst, repo, number := d.InstallationID, d.Repository.FullName, d.Target.Number
 	prep, cancelPrep := context.WithTimeout(ctx, implementationPrepTimeout)
 	defer cancelPrep()
+	prep, preparing := events.StartSpan(prep, "worker.prepare")
+	defer func() { events.EndSpan(preparing, err) }()
 	allowed, err := r.access(prep)
 	if errors.Is(err, github.ErrReferenceDenied) {
 		return nil, nil // name didn't resolve to the configured repository ID
@@ -110,6 +118,7 @@ func (r implementationRun) execute(ctx context.Context) (*implementationResult, 
 		return nil, err
 	}
 	if r.hasTerminal(comments) {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("duplicate", true), attribute.String("run.status", "duplicate"))
 		return nil, nil
 	}
 	if !allowed {
@@ -129,6 +138,8 @@ func (r implementationRun) execute(ctx context.Context) (*implementationResult, 
 		return r.stageError(prep, 0, "checking for an existing draft", "", err)
 	}
 	if state.ready != nil {
+		preparing.SetAttributes(attribute.String("run.status", "resume_publication"))
+		preparing.End()
 		cancelPrep()
 		return r.publish(ctx, *state.ready, state.ref, state.pr)
 	}
@@ -145,7 +156,9 @@ func (r implementationRun) execute(ctx context.Context) (*implementationResult, 
 	if progress <= 0 {
 		return nil, errors.New("missing implementation progress comment ID")
 	}
-	archive, err := gh.ImplementationArchive(prep, inst, repo, base.SHA)
+	source, fetching := events.StartSpan(prep, "worker.prepare.archive")
+	archive, err := gh.ImplementationArchive(source, inst, repo, base.SHA)
+	events.EndSpan(fetching, err)
 	if err != nil {
 		return r.stageError(prep, progress, "preparing the source archive", proof, err)
 	}
@@ -154,6 +167,7 @@ func (r implementationRun) execute(ctx context.Context) (*implementationResult, 
 		files["source-notes.txt"] = warning
 		proof += "\n- Source: " + warning
 	}
+	preparing.End()
 	cancelPrep()
 	result, err := r.Run(ctx, d.DeliveryID, prompt, files, archive.Data)
 	archive.Data = nil
@@ -162,6 +176,8 @@ func (r implementationRun) execute(ctx context.Context) (*implementationResult, 
 	}
 	publication, cancel := context.WithTimeout(ctx, implementationPublishTimeout)
 	defer cancel()
+	publication, publishing := events.StartSpan(publication, "worker.publish.implementation")
+	defer func() { events.EndSpan(publishing, err) }()
 	if result.Outcome != sandbox.OutcomeDone {
 		failure := ""
 		if result.Outcome != sandbox.OutcomeBlocked {
@@ -203,7 +219,9 @@ func (r implementationRun) execute(ctx context.Context) (*implementationResult, 
 		return r.lostAccess(publication, progress, proof)
 	}
 	title := implementationTitle(result.Title, issue.Title, number, incomplete)
-	commit, err := gh.StageImplementation(publication, inst, repo, base, title+fmt.Sprintf("\n\nRefs #%d", number), changes)
+	stage, staging := events.StartSpan(publication, "worker.publish.commit")
+	commit, err := gh.StageImplementation(stage, inst, repo, base, title+fmt.Sprintf("\n\nRefs #%d", number), changes)
+	events.EndSpan(staging, err)
 	if err != nil {
 		return r.stageError(publication, progress, "staging the draft commit", proof, err)
 	}

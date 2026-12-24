@@ -40,6 +40,7 @@ type Config struct {
 
 	SendChat func([]byte)
 	ToolLog  func(message, activity string) // tool starts only; ordinary diagnostics do not count
+	Progress func(sandbox.Progress)
 }
 
 func (c *Config) defaults() {
@@ -88,6 +89,15 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	if err != nil {
 		return fail("task: %v", err)
 	}
+	if !task.ReportProgress {
+		cfg.Progress = nil
+	}
+	report := func(phase string, failed bool) {
+		if cfg.Progress != nil {
+			cfg.Progress(sandbox.Progress{Phase: phase, Failed: failed})
+		}
+	}
+	report("prepare_start", false)
 	if task.TimeoutSecs > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(task.TimeoutSecs)*time.Second)
@@ -127,6 +137,7 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 		return fail("pi config: %v", err)
 	}
 	log(fmt.Sprintf("starting pi for run %s", task.RunID))
+	report("prepare_end", false)
 	stats, piErr := runPi(ctx, cfg, p, args, task.RunID, task.Prompt, task.MaxTurns, log)
 
 	killDescendantsIf(cfg.Reap)
@@ -140,10 +151,12 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 		result.Outcome, result.Error = sandbox.OutcomeFailed, msg
 	}
 	if task.Export && result.Outcome == sandbox.OutcomeDone {
+		report("export_start", false)
 		g.index = filepath.Join(cfg.cacheDir(), "export.index")
 		exportCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		res, err := exportChanges(exportCtx, g, base, false)
+		report("export_end", err != nil)
 		if err != nil {
 			if errors.Is(err, errExportTooLarge) {
 				return sandbox.Result{Outcome: sandbox.OutcomeFailed, Failure: sandbox.FailureExportSize}
@@ -347,6 +360,7 @@ func runPi(ctx context.Context, cfg Config, p *procs, args []string, runID, prom
 	records := make(chan piRecord, 64)
 	go readRecords(stdout, records)
 	nudges, modelErr := 0, ""
+	progress := piProgress{send: cfg.Progress}
 	for {
 		select {
 		case <-ctx.Done():
@@ -356,6 +370,7 @@ func runPi(ctx context.Context, cfg Config, p *procs, args []string, runID, prom
 			if !ok {
 				return stats, errors.New("pi exited")
 			}
+			progress.observe(rec, stats.Turns+1)
 			switch rec.Type {
 			case "turn_end":
 				stats.Turns++
@@ -413,6 +428,9 @@ func runPi(ctx context.Context, cfg Config, p *procs, args []string, runID, prom
 					return stats, nil
 				}
 				nudges++
+				if cfg.Progress != nil {
+					cfg.Progress(sandbox.Progress{Phase: "harness_nudge", Attempt: nudges})
+				}
 				log("pi stopped without done or blocked; asking it to finish")
 				if err := send(fmt.Sprintf("prompt-%d", nudges), "You stopped without ending the run. Call the done tool with your result, or the blocked tool if you cannot continue."); err != nil {
 					return stats, err
@@ -423,12 +441,14 @@ func runPi(ctx context.Context, cfg Config, p *procs, args []string, runID, prom
 }
 
 type piRecord struct {
-	Type    string     `json:"type"`
-	Command string     `json:"command"`
-	Success *bool      `json:"success"`
-	Error   string     `json:"error"`
-	Aborted bool       `json:"aborted"`
-	Message *piMessage `json:"message"`
+	Type         string     `json:"type"`
+	Command      string     `json:"command"`
+	Success      *bool      `json:"success"`
+	Error        string     `json:"error"`
+	Aborted      bool       `json:"aborted"`
+	Message      *piMessage `json:"message"`
+	Attempt      int        `json:"attempt"`
+	ErrorMessage string     `json:"errorMessage"`
 
 	// tool_execution_start and tool_execution_end
 	ToolCallID string          `json:"toolCallId"`

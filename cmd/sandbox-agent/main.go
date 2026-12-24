@@ -56,6 +56,7 @@ func main() {
 	}
 	out := &eventWriter{w: bufio.NewWriter(os.Stdout), events: events}
 	cfg.SendChat = func(body []byte) { out.write(sandbox.Event{Type: sandbox.EventChat, Chat: body}) }
+	cfg.Progress = func(p sandbox.Progress) { out.write(sandbox.Event{Type: sandbox.EventProgress, Progress: &p}) }
 	stopBeat := out.heartbeat(heartbeatEvery)
 	cfg.ToolLog = func(msg, activity string) {
 		out.write(sandbox.Event{Type: sandbox.EventLog, Msg: msg, Activity: activity})

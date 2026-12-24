@@ -141,6 +141,10 @@ Submit an authorized `@pairwithmeai /ask ...` comment. Watch for a gVisor sandbo
 
 Pub/Sub is at-least-once. If a retry finds a matching existing reply in the comments it reads, the worker acknowledges without re-running inference or posting again. For `/spec` this requires verified App attribution and the same delivery ID; during rollout, an authentic legacy marker can also suppress a retry. This is not an exactly-once guarantee for concurrent processing or replies that fall outside the lookup window. If optional result-topic publishing failed after the GitHub post, the duplicate path does not recover the missed result event.
 
+### Google Cloud tracing
+
+Set `tracing.project` to the Cloud Trace destination project in both the webhook and worker releases. See [Trace GitHub jobs in Google Cloud](../../README.md#trace-github-jobs-in-google-cloud) for API and IAM setup, required image upgrades, and the delivery/repository attributes to query.
+
 ### Dev smoke test for typed `/spec` replies
 
 1. With the build deployed to dev, use an authorized test conversation. Put a same-repository code permalink in the description, a linked issue in an earlier comment, and a linked PR plus multiline guidance in the `/spec` invocation. Include an external URL as a non-fetch test.
