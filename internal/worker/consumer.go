@@ -149,7 +149,11 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 	if c.GitHub != nil {
 		var reply string
 		if d.Command == events.Spec {
-			reply, result = formatSpecReply(d.DeliveryID, result)
+			if specInput.Baseline != nil {
+				reply, result = formatSpecRevisionReply(d.DeliveryID, *specInput.Baseline, result)
+			} else {
+				reply, result = formatSpecReply(d.DeliveryID, result)
+			}
 		} else {
 			reply = formatGitHubReply(d.DeliveryID, result)
 		}

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jbrisbin/pairwithme/internal/events"
 	"github.com/jbrisbin/pairwithme/internal/github"
 	"github.com/jbrisbin/pairwithme/internal/queue"
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
@@ -161,7 +162,14 @@ func TestSpecGitHubWorkflow(t *testing.T) {
 			if input.Baseline == nil || *input.Baseline != (SpecBaseline{URL: prior.HTMLURL, Text: body}) {
 				t.Fatalf("wrong revision baseline: %+v", input.Baseline)
 			}
-			return sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: summary + "\n\n## Revised acceptance criteria\n\nPreserve compatibility."}, nil
+			finalLine := body[strings.LastIndex(body, "\n")+1:]
+			patch, err := json.Marshal(map[string][]map[string]string{"edits": {
+				{"old": finalLine, "new": "## Revised acceptance criteria\n\nPreserve compatibility.\n\n" + finalLine},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: string(patch)}, nil
 		},
 		Publish: func(_ context.Context, _ []byte, attrs map[string]string) error {
 			if attrs["type"] != SpecResultType {
@@ -228,7 +236,19 @@ func TestSpecGitHubWorkflow(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(posted[1].Body, "## Revised acceptance criteria") {
-		t.Fatal("missing revised spec")
+	_, _, originalBody, _ := parseSpecReply(posted[0].Body)
+	_, _, revisedBody, _ := parseSpecReply(posted[1].Body)
+	before, finalLine, _ := strings.Cut(originalBody, "\n\nComplexity")
+	expected := before + "\n\n## Revised acceptance criteria\n\nPreserve compatibility\\.\n\nComplexity" + finalLine
+	if revisedBody != expected {
+		t.Fatalf("revised spec does not carry the original forward:\n%s\nwant:\n%s", revisedBody, expected)
+	}
+	run := implementationRun{appID: 42, d: events.GitHubCommandDetected{
+		Repository: events.RepositoryRef{ID: 3, FullName: "test/repo"}, Target: events.TargetRef{Number: 19},
+		Comment: events.CommentRef{ID: 50, CreatedAt: time.Unix(50, 0), Body: "/implement"},
+	}}
+	_, files, _ := run.inputs(github.Issue{HTMLURL: thread, CommentCount: len(comments)}, comments)
+	if files["spec.md"] != revisedBody {
+		t.Fatalf("implementation did not receive the complete revision: %q", files["spec.md"])
 	}
 }
