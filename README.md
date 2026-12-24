@@ -185,7 +185,7 @@ kubectl -n pairwithme-sandbox get pods -w
 kubectl -n pairwithme logs -l app.kubernetes.io/name=pairwithme-worker -f
 ```
 
-A successful run posts a reply comment to the issue prefixed with `<!-- pairwithme-result:<delivery_id> -->`.
+A successful run posts a reply comment to the issue prefixed with `<!-- pairwithme-result:<delivery_id> -->`. GitHub renders this HTML comment marker as hidden in the browser view, but you can verify it in the raw Markdown body. The worker uses the delivery ID to avoid posting duplicate replies on retries.
 
 For a thread-based draft specification, post `@pairwithmeai /spec` in an authorized issue or PR conversation (not an inline review comment). Add optional guidance after `/spec`, including on separate lines. The worker uses the title, description, and a bounded chronological discussion.
 
