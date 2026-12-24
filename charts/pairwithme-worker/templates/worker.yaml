@@ -3,6 +3,9 @@
 {{- if eq $sandboxNS .Release.Namespace }}
 {{- fail "the sandbox namespace must be separate from the worker namespace" }}
 {{- end }}
+{{- if and .Values.implement.enabled .Values.sandbox.egress.enabled }}
+{{- fail "implement.enabled requires sandbox.egress.enabled=false" }}
+{{- end }}
 {{- $tokenSecret := .Values.ollama.tokenSecret -}}
 {{- $secretName := .Values.ollama.secretName -}}
 {{- if or (and $tokenSecret $secretName) (not (or $tokenSecret $secretName)) }}
@@ -122,6 +125,14 @@ spec:
             - {{ printf "--spec.reference-timeout=%s" .Values.spec.referenceTimeout | quote }}
             {{- with .Values.spec.referenceAllowlist }}
             - {{ printf "--spec.reference-allowlist=%s" (join "," .) | quote }}
+            {{- end }}
+            {{- if .Values.implement.enabled }}
+            - --implement.enabled=true
+            - {{ printf "--implement.timeout=%s" .Values.implement.timeout | quote }}
+            - {{ printf "--implement.max-turns=%d" (int .Values.implement.maxTurns) | quote }}
+            {{- with .Values.implement.image }}
+            - {{ printf "--implement.image=%s" . | quote }}
+            {{- end }}
             {{- end }}
             - {{ printf "--github.app-id=%s" (toString $ghAppID) | quote }}
             {{- if $ghKeySecret }}

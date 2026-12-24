@@ -76,12 +76,12 @@ func TestAskProtocol(t *testing.T) {
 		t.Fatal("plaintext in logs")
 	}
 	replay := bytes.Clone(wire.Bytes())
-	result, err := readAskResult(&wire, reader, nil)
+	result, err := readTaskResult(&wire, reader, nil)
 	if err != nil || result.Summary != "private-answer" {
 		t.Fatalf("result: %v %v", result, err)
 	}
 	for _, bad := range [][]byte{replay, []byte(`{"type":"result"}`), []byte(`"YQ=="`)} {
-		if _, err := readAskResult(bytes.NewReader(bad), reader, nil); err == nil {
+		if _, err := readTaskResult(bytes.NewReader(bad), reader, nil); err == nil {
 			t.Fatal("invalid event accepted")
 		}
 	}

@@ -45,8 +45,9 @@ type Client struct {
 	http *http.Client
 	apps *appTokens
 
-	readMu     sync.Mutex
-	readTokens map[readScope]*appTokens
+	readMu            sync.Mutex
+	readTokens        map[readScope]*appTokens
+	publicationTokens *appTokens
 }
 
 // Open resolves credentials and builds a client.
@@ -114,6 +115,9 @@ func (c *Client) DropInstallationToken(installationID int64) {
 	defer c.readMu.Unlock()
 	for _, tokens := range c.readTokens {
 		tokens.Drop(installationID)
+	}
+	if c.publicationTokens != nil {
+		c.publicationTokens.Drop(installationID)
 	}
 }
 

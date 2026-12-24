@@ -64,7 +64,7 @@ func (c *Config) contextDir() string { return filepath.Join(c.WorkRoot, "context
 func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)) (result sandbox.Result) {
 	cfg.defaults()
 	defer func() {
-		if result.Outcome == sandbox.OutcomeFailed {
+		if result.Outcome == sandbox.OutcomeFailed && result.Failure == "" {
 			result.Failure = sandbox.FailureAgent
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				result.Failure = sandbox.FailureTimeout
@@ -145,8 +145,10 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 		defer cancel()
 		res, err := exportChanges(exportCtx, g, base, false)
 		if err != nil {
-			result.Outcome, result.Error = sandbox.OutcomeFailed, "export: "+err.Error()
-			return result
+			if errors.Is(err, errExportTooLarge) {
+				return sandbox.Result{Outcome: sandbox.OutcomeFailed, Failure: sandbox.FailureExportSize}
+			}
+			return fail("export: %v", err)
 		}
 		result.Changes, result.Rejected = res.Changes, res.Rejected
 	}
@@ -557,14 +559,14 @@ func readMarkers(work string) sandbox.Result {
 		Complete  *bool               `json:"complete"`
 		Remaining []sandbox.Remaining `json:"remaining"`
 	}
-	if b, err := os.ReadFile(filepath.Join(work, "done.json")); err == nil && json.Unmarshal(b, &done) == nil {
+	if b, err := readLimited(filepath.Join(work, "done.json"), 256<<10); err == nil && json.Unmarshal(b, &done) == nil {
 		return sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: done.Summary, Title: done.Title, Tests: done.Tests, Complete: done.Complete, Remaining: done.Remaining}
 	}
 	var blocked struct {
 		Reason string `json:"reason"`
 		Detail string `json:"detail"`
 	}
-	if b, err := os.ReadFile(filepath.Join(work, "blocked.json")); err == nil && json.Unmarshal(b, &blocked) == nil {
+	if b, err := readLimited(filepath.Join(work, "blocked.json"), 256<<10); err == nil && json.Unmarshal(b, &blocked) == nil {
 		return sandbox.Result{Outcome: sandbox.OutcomeBlocked, Reason: blocked.Reason, Detail: blocked.Detail}
 	}
 	return sandbox.Result{}

@@ -29,7 +29,7 @@ pairwithme worker (Deployment in `pairwithme` namespace)
 
 - **`pairwithme webhook`** ([cmd/webhook/](cmd/webhook/webhook.go)): Stateless HTTP server (`POST /webhook`, `GET /healthz`). Verifies `X-Hub-Signature-256`, ignores bot result comments (`<!-- pairwithme-result:... -->`) to prevent reply loops, and publishes structured CloudEvents to Pub/Sub.
 - **`pairwithme worker`** ([cmd/worker/](cmd/worker/worker.go)): Subscribes to Pub/Sub, enforces repository (`--repository-id`) and user (`--sender-ids`) allowlists, fetches thread context via GitHub App installation tokens, creates and attaches to sandbox pods over the Kubernetes API, posts the answer back to GitHub, and acknowledges the Pub/Sub message only after the reply is published.
-- **`sandbox-agent`** ([cmd/sandbox-agent/](cmd/sandbox-agent/main.go)): Runs inside short-lived pods using `runtimeClassName: gvisor`, `runAsNonRoot: true` (`65532:65532`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`, and a writable `/work` `emptyDir`. It drives the pinned `pi` CLI (`@earendil-works/pi-coding-agent`) with only `done` and `blocked` tools enabled. The prompt separates quoted thread data from the request. The worker posts successful `/ask` and `/spec` replies as Markdown, and blocked or failed replies as literal text. It limits reply length and disables mentions in both formats.
+- **`sandbox-agent`** ([cmd/sandbox-agent/](cmd/sandbox-agent/main.go)): Runs inside short-lived pods using `runtimeClassName: gvisor`, `runAsNonRoot: true` (`65532:65532`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`, and a writable `/work` `emptyDir`. It drives the pinned `pi` CLI (`@earendil-works/pi-coding-agent`) with only `done` and `blocked` for comment tasks. Opt-in `/implement` also enables local file and shell tools in an offline repository checkout. The prompt separates quoted thread data from the request. The worker posts successful `/ask` and `/spec` replies as Markdown, and blocked or failed replies as literal text. It limits reply length and disables mentions in both formats.
 - **Namespace & Network Isolation**: The Helm chart requires the sandbox namespace (`pairwithme-sandbox`) to be separate from the worker namespace (`pairwithme`). Sandbox pods carry no Kubernetes or GCP credentials and are governed by a `NetworkPolicy` that denies all ingress and egress by default unless explicitly enabled via `sandbox.egress.enabled` and explicit rules.
 - **Ollama Endpoint**: Only the worker receives the tunnel URL and bearer token. Each run uses a fresh key sent on attach stdin to encrypt sandbox stdout. Pi uses a loopback endpoint that relays chat completions over Kubernetes attach. Ollama stays bound to your local machine or private network behind an authenticated HTTPS tunnel/gateway (such as ngrok) that validates `Authorization: Bearer <token>` and exposes `/v1/chat/completions`.
 
@@ -38,7 +38,7 @@ pairwithme worker (Deployment in `pairwithme` namespace)
 - **Kubernetes cluster** with the `gvisor` `RuntimeClass` available, plus `kubectl` and `helm` (`v3+`).
 - **Google Cloud project** with a Pub/Sub topic (e.g. `pairwithme.commands`), a subscription for the worker (e.g. `pairwithme-ask-worker`), and Workload Identity Federation (or a GCP credentials JSON Secret).
 - **GitHub App** with:
-  - **Issues** (Read & Write) and **Pull requests** (Read & Write) permissions. Add **Contents** (Read-only) for `/spec` to read linked files.
+  - **Issues** (Read & Write) and **Pull requests** (Read & Write) permissions. Add **Contents** (Read-only) for `/spec` to read linked files, or **Contents** (Read & Write) to enable `/implement` draft PRs.
   - Subscribed to `Issue comment` and `Pull request review comment` webhook events.
   - App ID, RSA private key (`.pem`), and webhook signing secret.
 - **Ollama** running with a tool-capable model preloaded, exposed over an authenticated HTTPS endpoint.
@@ -130,7 +130,7 @@ serviceAccount:
     iam.gke.io/gcp-service-account: WORKER_GSA@PROJECT_ID.iam.gserviceaccount.com
 gcpProject: PROJECT_ID
 subscription: pairwithme-ask-worker
-resultTopic: "" # optional Pub/Sub topic for sandbox ask.completed.v1 and spec.completed.v1 events
+resultTopic: "" # optional Pub/Sub topic for sandbox ask/spec/implement completed events
 repositoryID: "123456"
 senderIDs: "1234,5678" # CSV of numeric GitHub user IDs allowed to invoke @pairwithmeai
 github:
@@ -193,6 +193,10 @@ Before inference, the worker can read `https://github.com` links in the descript
 
 Cross-repository issue and PR reads are disabled by default. See the [worker chart documentation](charts/pairwithme-worker/README.md#spec-reference-resolution) for the allowlist, permissions, limits, and `--spec.reference-timeout` (default `8s`).
 
+### Implement an issue
+
+Once an operator has enabled [`/implement`](charts/pairwithme-worker/README.md#implement-an-issue), post a **new** `@pairwithmeai /implement` comment on an issue. You can add guidance after the command. You must be on the worker's sender allowlist and have repository write access. The worker uses the latest eligible App-authored spec from before your comment, or implements the issue itself if none is in the recent discussion. It opens a **draft** PR and reports the request, selected spec and digest (if any), pinned base commit, and checks run. It never merges the PR.
+
 ## Local Build, Test & Layout
 
 Requires Go 1.26 or newer:
@@ -209,7 +213,7 @@ go test ./...
 - `cmd/sandbox-agent/` — entry point inside the `Dockerfile.sandbox` container.
 - `internal/webhook/` — GitHub webhook signature verification and CloudEvent publishing.
 - `internal/worker/` — Pub/Sub consumer, thread context assembly, deduplication, and GitHub replies.
-- `internal/github/` — GitHub App JWT auth, installation tokens, and issue/comment REST client.
+- `internal/github/` — GitHub App auth, issue and source reads, and draft PR publication.
 - `internal/sandbox/` — Kubernetes Pod + WebSocket attach client and sandbox protocol.
 - `charts/` — Helm charts for `pairwithme-webhook` and `pairwithme-worker`.
 

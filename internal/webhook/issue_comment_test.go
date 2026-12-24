@@ -159,7 +159,8 @@ func TestRequestsArePublished(t *testing.T) {
 	}{
 		{"question", "@pairwithmeai why does this fail?", nil, events.Ask},
 		{"spec", "@pairwithmeai /spec keep it small", nil, events.Spec},
-		{"edited", "@pairwithmeai /implement", func(e *issueCommentEvent) { e.Action = "edited" }, events.Implement},
+		{"implement", "@pairwithmeai /implement", nil, events.Implement},
+		{"edited spec", "@pairwithmeai /spec", func(e *issueCommentEvent) { e.Action = "edited" }, events.Spec},
 		{"review", "@pairwithmeai /review", func(e *issueCommentEvent) { e.Issue.PullRequest = &struct{}{} }, events.Review},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,6 +196,24 @@ func TestSpecEventPreservesMultilineGuidance(t *testing.T) {
 	d, err := events.DecodeGitHubCommand(rec.events[0])
 	if err != nil || d.Command != events.Spec || d.Comment.Body != "/spec Explain `/spec`   briefly.\n\nInclude a migration." {
 		t.Fatalf("unexpected spec event: %+v, err=%v", d, err)
+	}
+}
+
+func TestImplementRequiresNewCommentAndPreservesGuidance(t *testing.T) {
+	const body = "Explain `/implement` @pairwithmeai /IMPLEMENT briefly.\n\nAdd tests."
+	rec := new(recorder)
+	handler := Handler([]byte("secret"), rec.publish)
+	w := send(handler, signedComment(t, body, func(e *issueCommentEvent) { e.Action = "edited" }), "issue_comment", "edited", "secret")
+	if w.Code != http.StatusNoContent || len(rec.events) != 0 {
+		t.Fatalf("edited implement: status=%d events=%d", w.Code, len(rec.events))
+	}
+	w = send(handler, signedComment(t, body, nil), "issue_comment", "created", "secret")
+	if w.Code != http.StatusAccepted || len(rec.events) != 1 {
+		t.Fatalf("new implement: status=%d events=%d", w.Code, len(rec.events))
+	}
+	d, err := events.DecodeGitHubCommand(rec.events[0])
+	if err != nil || d.Command != events.Implement || d.Comment.Action != "created" || d.Comment.Body != "/implement Explain `/implement`   briefly.\n\nAdd tests." {
+		t.Fatalf("unexpected implementation event: %+v, err=%v", d, err)
 	}
 }
 

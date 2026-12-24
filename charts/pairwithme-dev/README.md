@@ -6,7 +6,7 @@ Use the [webhook](../pairwithme-webhook/) and [worker](../pairwithme-worker/) ch
 
 The existing `pairwithme-server/charts/pairwithme` release owns the GKE Ingress. Its shared configuration puts the GitHub webhook and platform host rules on **one** Ingress with one global static IP, a ManagedCertificate for both hosts, and a FrontendConfig. Do not create a second GKE Ingress using that IP.
 
-If you only need the Ollama worker, leave the shared Ingress and existing webhook alone. Install the [worker](../pairwithme-worker/README.md) into `pairwithme-dev` with a dedicated subscription on the webhook's command topic. If the legacy worker also consumes that topic, both subscriptions can receive the same event; plan routing before enabling both against the same test repository.
+If you only need the Ollama worker, leave the shared Ingress and existing webhook alone. Install the [worker](../pairwithme-worker/README.md) into `pairwithme-dev` with a dedicated subscription on the webhook's command topic. If the legacy worker also consumes that topic, both subscriptions can receive the same event. Route commands to only one worker for the test repository before enabling `/implement`. The Ollama worker also needs the updated Ollama webhook for `/implement` so it can verify the comment-created action.
 
 ## If you are also replacing the webhook
 
@@ -25,4 +25,4 @@ The chart creates the webhook Service with a pod NEG and a GKE BackendConfig tha
 
 In the **owning** server chart, update only the `service.name` under the shared Ingress's exact `/webhook` path in `templates/ingress.yaml` to the new Service name (for example `pairwithme-receiver-webhook`). Keep `port.name: http`. Render the owner's chart with its existing values and verify that the Ingress name, static IP annotation, certificate, FrontendConfig, and platform rule are unchanged before upgrading that release. Keep `webhook.enabled` and its ingress values enabled there: disabling them changes the server chart's shared-Ingress logic.
 
-After the GKE backend is healthy, redeliver a signed GitHub webhook and check that the platform host still works. Roll back by restoring the prior Service reference in the owning chart. The Ollama worker currently publishes results to Pub/Sub; it does not post the result back to GitHub.
+After the GKE backend is healthy, redeliver a signed GitHub webhook and check that the platform host still works. Roll back by restoring the prior Service reference in the owning chart. Confirm that only the intended worker posts the GitHub reply. For `/implement` enablement and a disposable-issue smoke test, see the [worker instructions](../pairwithme-worker/README.md#implement-an-issue).

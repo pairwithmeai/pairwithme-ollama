@@ -2,7 +2,7 @@
 
 The steady state is one webhook pod and one worker pod. The worker starts a short-lived `gvisor` sandbox pod for each accepted request, then deletes it. There is no warm pool, Firestore, hosted model proxy, or persistent sandbox storage. Ollama and ngrok run on your local machine.
 
-This worker handles `/ask` and `/spec` requests from one configured GitHub repository and a list of allowed user IDs. It fetches the issue/PR header and bounded thread comments via GitHub App authentication, deduplicates retries by delivery ID, runs inference inside the gVisor sandbox, posts the answer back as a GitHub issue comment, and optionally publishes result events to `--result-topic`. `/spec` can also resolve supported GitHub links before inference. The model does not fetch URLs or run shell commands. The worker does not handle `/implement`, `/review`, `/status`, or `/cancel`. Use a **dedicated input subscription** for this worker during rollout; do not point it at the legacy worker's subscription. The worker acknowledges unsupported and unapproved events without running them.
+This worker handles `/ask`, `/spec`, and opt-in `/implement` for one configured GitHub repository and a list of allowed user IDs. It fetches issue/PR context via GitHub App authentication, runs inference in gVisor, posts results on GitHub, and optionally publishes completion events to `--result-topic`. `/ask` and `/spec` cannot run shell commands or fetch URLs. `/implement` can edit and test local source in an offline sandbox and publish a draft PR through the worker. `/review`, `/status`, and `/cancel` are not handled. Use a **dedicated input subscription** for this worker during rollout; do not point it at the legacy worker's subscription. The worker acknowledges unsupported and unapproved events without running them.
 
 ## Build
 
@@ -93,11 +93,42 @@ Set `spec.referenceTimeout` (CLI `--spec.reference-timeout`) to a positive Go du
 
 A run considers at most eight unique references in source order, with 32 API requests (including token mints), 2 MiB of response bodies, 512 KiB per content response, 16 KiB of added JSON, and 4 KiB of excerpt text per reference. Individual excerpts include at most 80 file lines, five recent discussion comments per conversation, or five changed files per PR. When limits or failures prevent a complete read, the worker sends available excerpts with status notes and continues to inference.
 
+### Implement an issue
+
+`/implement` is off by default. Deploy the updated webhook, worker, and sandbox image before enabling it. The worker requires the webhook to attest that the issue comment was newly created; older producers that don't send that action won't launch implementation. On GitHub, approve **Contents: Read & Write** and **Pull requests: Read & Write** for the App installation. Keep **Issues: Read & Write**. The worker mints a separate Contents read token to prepare and authorize work, and a Contents/Pull requests write token to publish; both are restricted to the configured repository. Do not grant Workflows write permission.
+
+```yaml
+implement:
+  enabled: true
+  image: "" # defaults to sandbox.image; pin a Go, Node, or Python image as needed
+  timeout: 30m
+  maxTurns: 60
+sandbox:
+  egress:
+    enabled: false
+```
+
+The corresponding flags are `--implement.enabled`, `--implement.image`, `--implement.timeout`, and `--implement.max-turns`. The Pub/Sub acknowledgment extension must cover the implementation timeout plus 22 minutes. The worker uses the same configured Ollama model and calls it only through the attach relay. Source excerpts, diffs, and test output may reach that inference endpoint; enable the command only when the repository is authorized for that disclosure. The Helm chart rejects implementation with sandbox egress enabled. Verify the cluster enforces network policy for gVisor and that no other policy permits these pods to connect out. The sandbox image must already have the tools and dependencies needed by offline checks.
+
+Post a **new** issue comment with `@pairwithmeai /implement` and optional guidance. Edits and inline review comments don't run the command; PR conversations get an issue-only notice. The sender must be allowlisted and have repository write access, which the worker checks again before publishing. The worker selects the newest successful typed spec by this App among up to 52 recent comments from before the request; if none qualifies, it uses the issue. The draft and issue reply list the request, selected spec and the digest of its exact published body, and the pinned base commit. Conflicting guidance should yield a blocked reply asking for a decision.
+
+The worker can publish added, modified, and deleted regular files, but not workflow changes. It won't overwrite a path excluded or transformed by the source archive. The archive is limited to 20,000 files and 128 MiB of regular file contents, with a 4 MiB per-file limit. A run can export up to 4 MiB of changed contents and propose up to 100 changed paths for publication. Larger results fail without opening a draft. Partial work or filtered paths are called out in an `[Incomplete]` draft when there are publishable changes. Otherwise the worker posts a terminal issue reply without a PR. A draft can still trigger repository CI configured to run on drafts; review that configuration before enabling the command.
+
+Publication uses a deterministic branch without force updates. Before creating the branch, the worker saves an App-authored checkpoint in its progress comment. Redelivery can use checkpoints in the latest 150 comments to recover the same draft, even if it was closed. If the checkpoint is no longer visible or the branch or draft doesn't match it, the worker refuses to overwrite or replace it. This is not an exactly-once guarantee for progress comments or optional `ai.pairwithme.sandbox.implement.completed.v1` events. Set `implement.enabled: false` to stop accepting new work.
+
+#### Dev smoke test
+
+1. Use a disposable issue in an authorized test repo and a dedicated command route; make sure the legacy worker will not handle the same command. Verify the App permissions, the pinned images, and sandbox egress denial.
+2. Run `/spec` on the issue. Once the typed spec is visible, post a new `/implement` comment. Check that the issue progress comment links one draft, that the draft contains the expected diff, and that both show matching request/spec provenance, base commit, and reported checks. Confirm no workflow changes were published.
+3. Redeliver the same GitHub delivery. Verify the draft, branch, and terminal reply were not replaced. Try an edited invocation and a user without write access; neither should start implementation.
+
+`go test ./internal/worker -run TestImplementGitHubWorkflow` covers the webhook, authenticated queue, and GitHub API boundaries with a simulated sandbox. It does not replace the dev smoke test.
+
 ### Upgrading from direct sandbox access
 
 Rebuild and deploy the worker and sandbox images together. The attach protocol changed. Replace the old `ollama.url` value with `ollama.urlSecretName` and remove the old value from deployment inputs. Rotate any URL previously committed to Git and the bearer token previously sent to sandboxes. Old Git and Helm revisions may retain the URL.
 
-Pi sees a loopback URL and a placeholder key. Even a shell with access to Pi's files can only use the relay for chat completions during that run. The worker enforces the configured model and output limit. Each request, including retries and compaction, consumes one of `sandbox.maxTurns` calls. The endpoint must support OpenAI-compatible streaming with a final `[DONE]` event. Sandbox stdout carries authenticated AES-GCM frames under a per-run key sent over attach stdin. Pi stderr is discarded. Only the worker should be allowed to attach. Continue restricting pod log access, especially for older runs that emitted encoded chat requests. Encryption protects recorded protocol frames, not a process intentionally writing directly to its own logs.
+Pi sees a loopback URL and a placeholder key. Even a shell with access to Pi's files can only use the relay for chat completions during that run. The worker enforces the configured model and output limit. Each request, including retries and compaction, consumes one of `sandbox.maxTurns` calls for comment tasks or `implement.maxTurns` for implementation. The endpoint must support OpenAI-compatible streaming with a final `[DONE]` event. Sandbox stdout carries authenticated AES-GCM frames under a per-run key sent over attach stdin. Pi stderr is discarded. Only the worker should be allowed to attach. Continue restricting pod log access, especially for older runs that emitted encoded chat requests. Encryption protects recorded protocol frames, not a process intentionally writing directly to its own logs.
 
 Alternatively, set `ollama.secretName` instead of `ollama.tokenSecret` to mount an existing Kubernetes Secret with key `token` (`--ollama.token-file`).
 

@@ -20,6 +20,8 @@ type Endpoint struct {
 
 const MaxChatBytes = 4 << 20
 
+var errModelCallLimit = errors.New("sandbox model request limit reached")
+
 type ChatReply struct {
 	Data   string `json:"data,omitempty"`
 	Done   bool   `json:"done,omitempty"`
@@ -32,7 +34,7 @@ func (e Endpoint) relay(ctx context.Context, w io.Writer, remaining int) func([]
 	enc := json.NewEncoder(w)
 	return func(body []byte) error {
 		if remaining <= 0 {
-			return errors.New("sandbox model request limit reached")
+			return errModelCallLimit
 		}
 		remaining--
 		ok := e.stream(ctx, body, enc)

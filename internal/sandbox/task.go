@@ -61,8 +61,10 @@ const (
 )
 
 const (
-	FailureTimeout = "timeout"
-	FailureAgent   = "agent_error"
+	FailureTimeout    = "timeout"
+	FailureAgent      = "agent_error"
+	FailureExportSize = "export_size"
+	FailureModelLimit = "model_call_limit"
 )
 
 // StoppedBudget is Result.Stopped when the model proxy refused a call because

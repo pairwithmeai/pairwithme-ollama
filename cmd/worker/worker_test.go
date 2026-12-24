@@ -50,6 +50,14 @@ func TestWorkerFlags(t *testing.T) {
 			t.Errorf("%s: exit code %d: %s", tc.flag, code, &stderr)
 		}
 	}
+	stderr.Reset()
+	if code := Run(ctx, append(args, "--implement.enabled", "--implement.timeout=30m", "--implement.max-turns=60", "--pubsub.max-extension=52m"), &stdout, &stderr); code != 0 {
+		t.Errorf("valid implementation settings: exit code %d: %s", code, &stderr)
+	}
+	stderr.Reset()
+	if code := Run(ctx, append(args, "--implement.enabled", "--pubsub.max-extension=51m"), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "implementation timeout plus 22m") {
+		t.Errorf("short implementation ack extension: exit code %d: %s", code, &stderr)
+	}
 	args[len(args)-1] = "--ollama.token-file=unused"
 	args[6] = "--github.private-key-file=unused"
 	stderr.Reset()
