@@ -145,7 +145,7 @@ func TestHandleWithGitHubContextAndDeduplication(t *testing.T) {
 		},
 		Ask: func(_ context.Context, _ string, prompt string) (sandbox.Result, error) {
 			gotPrompt = prompt
-			return sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: "Try go build."}, nil
+			return sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: "See [the build docs](https://go.dev/doc/)."}, nil
 		},
 	}
 	c.Handle(t.Context(), queue.Message{Data: data, Ack: func() { ack = true }, Nack: func() { nack = true }})
@@ -155,7 +155,7 @@ func TestHandleWithGitHubContextAndDeduplication(t *testing.T) {
 	if !strings.Contains(gotPrompt, "Cannot build") || !strings.Contains(gotPrompt, "Prior context") || !strings.Contains(gotPrompt, "a question") {
 		t.Fatalf("prompt missing thread context: %s", gotPrompt)
 	}
-	if len(gh.posted) != 1 || !strings.HasPrefix(gh.posted[0], "<!-- pairwithme-result:delivery-1 -->\n\n    Try go build.") {
+	if len(gh.posted) != 1 || gh.posted[0] != "<!-- pairwithme-result:delivery-1 -->\n\nSee [the build docs](https://go.dev/doc/)." {
 		t.Fatalf("unexpected posted comment: %+v", gh.posted)
 	}
 
@@ -208,7 +208,7 @@ func TestSeparateThreadAndLiteralReplies(t *testing.T) {
 		t.Fatal("untrusted text changed request structure")
 	}
 	const content = "@someone\r\n![image](https://example.org/)\r<script>\n\x00\u202e"
-	for _, result := range []sandbox.Result{{Outcome: sandbox.OutcomeDone, Summary: content}, {Outcome: sandbox.OutcomeBlocked, Reason: content, Detail: content}} {
+	for _, result := range []sandbox.Result{{Outcome: sandbox.OutcomeBlocked, Reason: content, Detail: content}, {Failure: sandbox.FailureTimeout}, {}} {
 		reply := formatGitHubReply("delivery-1", result)
 		if strings.ContainsAny(reply, "@\r\x00\u202e") {
 			t.Fatal("unsafe reply")
@@ -219,7 +219,22 @@ func TestSeparateThreadAndLiteralReplies(t *testing.T) {
 			}
 		}
 	}
-	if len(literalReply(strings.Repeat("\n", 100000))) > github.MaxCommentBytes-512 {
-		t.Fatal("unbounded reply")
+	largeSummary := "a" + strings.Repeat("\n", 100000) + "z"
+	for _, result := range []sandbox.Result{{Outcome: sandbox.OutcomeDone, Summary: largeSummary}, {Outcome: sandbox.OutcomeBlocked, Detail: largeSummary}} {
+		if len(formatGitHubReply("delivery-1", result)) > github.MaxCommentBytes-512 {
+			t.Fatalf("unbounded %s reply", result.Outcome)
+		}
+	}
+}
+
+func TestMarkdownGitHubReply(t *testing.T) {
+	const marker = "<!-- pairwithme-result:delivery-1 -->\n\n"
+	const summary = "## Goal\r\n\r\n- Ask @someone\r\n\r\n```sh\r\n    go test ./...\r\n```"
+	const markdown = "## Goal\n\n- Ask ＠someone\n\n```sh\n    go test ./...\n```"
+	if got := formatGitHubReply("delivery-1", sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: summary}); got != marker+markdown {
+		t.Fatalf("unexpected spec reply: %q", got)
+	}
+	if got := formatGitHubReply("delivery-1", sandbox.Result{Outcome: sandbox.OutcomeBlocked, Detail: "## Need a decision"}); got != marker+"    Blocked: ## Need a decision" {
+		t.Fatalf("unexpected blocked spec reply: %q", got)
 	}
 }

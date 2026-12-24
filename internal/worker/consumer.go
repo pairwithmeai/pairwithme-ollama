@@ -204,9 +204,9 @@ func buildAskPrompt(issue github.Issue, comments []github.Comment, currentCommen
 	return string(data)
 }
 
-// Render untrusted model output as a bounded literal block. Normalize line
-// breaks before indentation and neutralize mentions even outside Markdown.
-func literalReply(body string) string {
+// Normalize line breaks, neutralize mentions, and bound the model output
+// before choosing how to render it.
+func normalizeReply(body string) string {
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
 	body = strings.Map(func(r rune) rune {
 		if r == '@' {
@@ -217,8 +217,7 @@ func literalReply(body string) string {
 		}
 		return r
 	}, body)
-	body = github.Truncate(body, 12<<10)
-	return "    " + strings.ReplaceAll(body, "\n", "\n    ")
+	return github.Truncate(body, 12<<10)
 }
 
 func formatGitHubReply(deliveryID string, result sandbox.Result) string {
@@ -249,7 +248,11 @@ func formatGitHubReply(deliveryID string, result sandbox.Result) string {
 			body = "Unable to complete this request."
 		}
 	}
-	return resultMarkerPrefix(deliveryID) + "\n\n" + literalReply(body)
+	body = normalizeReply(body)
+	if result.Outcome != sandbox.OutcomeDone {
+		body = "    " + strings.ReplaceAll(body, "\n", "\n    ")
+	}
+	return resultMarkerPrefix(deliveryID) + "\n\n" + body
 }
 
 func (c Consumer) publishResult(ctx context.Context, d events.GitHubCommandDetected, result sandbox.Result) error {
