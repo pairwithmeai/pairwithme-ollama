@@ -44,6 +44,7 @@ type GitHubClient interface {
 // event are durably published.
 type Consumer struct {
 	RepositoryID int64
+	GitHubAppID  int64
 	SenderIDs    []int64
 	GitHub       GitHubClient
 	Ask          func(ctx context.Context, id, question string) (sandbox.Result, error)
@@ -71,11 +72,11 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		}
 	case events.Spec:
 		// Inline review comments are not part of the issue conversation.
-		if d.Comment.Kind == "review" {
+		if d.Comment.Kind == "review" || len(d.DeliveryID) > maxSpecDeliveryIDBytes {
 			message.Ack()
 			return
 		}
-		if c.GitHub == nil || c.Spec == nil {
+		if c.GitHub == nil || c.Spec == nil || c.GitHubAppID <= 0 {
 			slog.ErrorContext(ctx, "spec dispatch is not configured", "message_id", message.ID)
 			message.Nack()
 			return
@@ -106,16 +107,21 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 			message.Nack()
 			return
 		}
-		marker := resultMarkerPrefix(d.DeliveryID)
 		for _, comment := range comments {
-			if strings.HasPrefix(comment.Body, marker) {
+			duplicate := false
+			if d.Command == events.Spec {
+				duplicate = isSpecDeliveryReply(comment, c.GitHubAppID, d.DeliveryID)
+			} else {
+				duplicate = strings.HasPrefix(comment.Body, resultMarkerPrefix(d.DeliveryID))
+			}
+			if duplicate {
 				slog.InfoContext(ctx, "duplicate delivery already answered on GitHub", "delivery_id", d.DeliveryID)
 				message.Ack()
 				return
 			}
 		}
 		if d.Command == events.Spec {
-			specInput = buildSpecInput(d, issue, comments)
+			specInput = buildSpecInput(d, issue, comments, c.GitHubAppID)
 		} else {
 			prompt = buildAskPrompt(issue, comments, d.Comment.ID, d.Comment.Body)
 		}
@@ -137,7 +143,12 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 	}
 
 	if c.GitHub != nil {
-		reply := formatGitHubReply(d.DeliveryID, result)
+		var reply string
+		if d.Command == events.Spec {
+			reply, result = formatSpecReply(d.DeliveryID, result)
+		} else {
+			reply = formatGitHubReply(d.DeliveryID, result)
+		}
 		if _, err := c.GitHub.CreateComment(ctx, d.InstallationID, d.Repository.FullName, d.Target.Number, reply); err != nil {
 			slog.WarnContext(ctx, "github comment post failed; will retry", "message_id", message.ID, "error", err)
 			message.Nack()
@@ -207,20 +218,32 @@ func buildAskPrompt(issue github.Issue, comments []github.Comment, currentCommen
 // Normalize line breaks, neutralize mentions, and bound the model output
 // before choosing how to render it.
 func normalizeReply(body string) string {
+	return github.Truncate(neutralizeReplyText(body), 12<<10)
+}
+
+func neutralizeReplyText(body string) string {
+	return strings.ReplaceAll(cleanReplyText(body), "@", "＠")
+}
+
+func cleanReplyText(body string) string {
 	body = strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
-	body = strings.Map(func(r rune) rune {
-		if r == '@' {
-			return '＠'
-		}
+	return strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control)) {
 			return -1
 		}
 		return r
 	}, body)
-	return github.Truncate(body, 12<<10)
 }
 
 func formatGitHubReply(deliveryID string, result sandbox.Result) string {
+	body := normalizeReply(replyBody(result))
+	if result.Outcome != sandbox.OutcomeDone {
+		body = "    " + strings.ReplaceAll(body, "\n", "\n    ")
+	}
+	return resultMarkerPrefix(deliveryID) + "\n\n" + body
+}
+
+func replyBody(result sandbox.Result) string {
 	var body string
 	switch result.Outcome {
 	case sandbox.OutcomeDone:
@@ -248,11 +271,7 @@ func formatGitHubReply(deliveryID string, result sandbox.Result) string {
 			body = "Unable to complete this request."
 		}
 	}
-	body = normalizeReply(body)
-	if result.Outcome != sandbox.OutcomeDone {
-		body = "    " + strings.ReplaceAll(body, "\n", "\n    ")
-	}
-	return resultMarkerPrefix(deliveryID) + "\n\n" + body
+	return body
 }
 
 func (c Consumer) publishResult(ctx context.Context, d events.GitHubCommandDetected, result sandbox.Result) error {

@@ -235,6 +235,7 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 	consumer := worker.Consumer{
 		ResolveSpec:  resolver.Resolve,
 		RepositoryID: o.RepositoryID,
+		GitHubAppID:  o.GitHub.AppID,
 		SenderIDs:    senderIDs,
 		GitHub:       gh,
 		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {

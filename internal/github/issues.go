@@ -29,8 +29,15 @@ type Comment struct {
 	HTMLURL string `json:"html_url"`
 	User    struct {
 		Login string `json:"login"`
+		Type  string `json:"type"`
 	} `json:"user"`
-	CreatedAt time.Time `json:"created_at"`
+	PerformedViaGitHubApp *CommentApp `json:"performed_via_github_app"`
+	CreatedAt             time.Time   `json:"created_at"`
+}
+
+// CommentApp is GitHub's attribution for a comment made through an App.
+type CommentApp struct {
+	ID int64 `json:"id"`
 }
 
 // Issue returns an issue or pull request conversation header.

@@ -70,8 +70,8 @@ func TestIssueCommentsAndCreateComment(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/app/issues/42/comments":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"id": 1, "body": "first", "user": map[string]string{"login": "bob"}, "created_at": "2026-01-01T00:00:00Z"},
-				{"id": 2, "body": "second", "user": map[string]string{"login": "alice"}, "created_at": "2026-01-01T00:01:00Z"},
+				{"id": 1, "body": "first", "user": map[string]string{"login": "bob", "type": "User"}, "performed_via_github_app": nil, "created_at": "2026-01-01T00:00:00Z"},
+				{"id": 2, "body": "second", "user": map[string]string{"login": "spec[bot]", "type": "Bot"}, "performed_via_github_app": map[string]any{"id": 456, "slug": "spec"}, "created_at": "2026-01-01T00:01:00Z"},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/issues/42/comments":
 			var in map[string]string
@@ -99,7 +99,8 @@ func TestIssueCommentsAndCreateComment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Comments: %v", err)
 	}
-	if len(comments) != 2 || comments[1].Body != "second" {
+	if len(comments) != 2 || comments[1].Body != "second" || comments[0].User.Type != "User" || comments[0].PerformedViaGitHubApp != nil ||
+		comments[1].User.Type != "Bot" || comments[1].PerformedViaGitHubApp == nil || comments[1].PerformedViaGitHubApp.ID != 456 {
 		t.Fatalf("unexpected comments: %+v", comments)
 	}
 	id, err := c.CreateComment(t.Context(), 7, "acme/app", 42, "hello")

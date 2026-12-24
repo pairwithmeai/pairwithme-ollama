@@ -82,7 +82,11 @@ func EncodeSpecPrompt(input SpecInput) (string, error) {
 	return string(data), err
 }
 
-func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments []github.Comment) SpecInput {
+func compareComments(a, b github.Comment) int {
+	return cmp.Or(time.Time.Compare(a.CreatedAt, b.CreatedAt), cmp.Compare(a.ID, b.ID))
+}
+
+func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments []github.Comment, appID int64) SpecInput {
 	input := SpecInput{
 		InstallationID: d.InstallationID, Repository: d.Repository, Target: d.Target,
 		Title:       github.Truncate(issue.Title, 512),
@@ -94,15 +98,17 @@ func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments
 	}
 	input.descriptionClipped = len(issue.Body) > maxThreadBytes/2
 
+	if strings.TrimSpace(input.Request.Text) != "" {
+		input.Baseline = selectSpecBaseline(comments, github.Comment{ID: d.Comment.ID, CreatedAt: d.Comment.CreatedAt}, appID)
+	}
+
 	history := make([]github.Comment, 0, len(comments))
 	for _, comment := range comments {
-		if comment.ID != d.Comment.ID && strings.TrimSpace(stripMarkerLine(comment.Body)) != "" {
+		if comment.ID != d.Comment.ID && !isWorkerReply(comment, appID) && strings.TrimSpace(comment.Body) != "" {
 			history = append(history, comment)
 		}
 	}
-	slices.SortFunc(history, func(a, b github.Comment) int {
-		return cmp.Or(time.Time.Compare(a.CreatedAt, b.CreatedAt), cmp.Compare(a.ID, b.ID))
-	})
+	slices.SortFunc(history, compareComments)
 	if len(history) > maxThreadComments {
 		input.Truncated = true
 		history = history[len(history)-maxThreadComments:]
@@ -113,7 +119,7 @@ func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments
 			input.Truncated = true
 			break
 		}
-		body := strings.TrimSpace(stripMarkerLine(comment.Body))
+		body := strings.TrimSpace(comment.Body)
 		if len(body) > remaining {
 			input.Truncated = true
 		}

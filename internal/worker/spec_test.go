@@ -96,7 +96,7 @@ func TestHandleSpec(t *testing.T) {
 			earlier.User.Login = "alice"
 			gh.comments = []github.Comment{later, {ID: d.Comment.ID, Body: tc.body}, earlier}
 			var runs, resolutions int
-			c := Consumer{RepositoryID: 3, SenderIDs: []int64{8}, GitHub: gh,
+			c := Consumer{RepositoryID: 3, GitHubAppID: 42, SenderIDs: []int64{8}, GitHub: gh,
 				ResolveSpec: func(_ context.Context, in SpecInput) *ReferenceContext {
 					resolutions++
 					if in.Description.Text != gh.issue.Body || in.Request.Text != tc.guidance {
@@ -125,10 +125,10 @@ func TestHandleSpec(t *testing.T) {
 				},
 			}
 			handleSpecEvent(t, c, e, true)
-			if runs != 1 || len(gh.posted) != 1 || !strings.HasPrefix(gh.posted[0], resultMarkerPrefix(d.DeliveryID)) {
+			if runs != 1 || len(gh.posted) != 1 || !strings.HasPrefix(gh.posted[0], specReplyMarker(d.DeliveryID, sandbox.OutcomeDone)+"\n\n") {
 				t.Fatalf("unexpected delivery: runs=%d posted=%v", runs, gh.posted)
 			}
-			gh.comments = append(gh.comments, github.Comment{ID: 20, Body: gh.posted[0]})
+			gh.comments = append(gh.comments, appComment(20, gh.posted[0], 42))
 			gh.issue.CommentCount++
 			handleSpecEvent(t, c, e, true)
 			if runs != 1 || resolutions != 1 || len(gh.posted) != 1 {
@@ -167,7 +167,7 @@ func TestEncodeSpecPromptEvidence(t *testing.T) {
 		{ID: 32, Body: "later", CreatedAt: time.Unix(20, 0)},
 		{ID: d.Comment.ID, Body: d.Comment.Body},
 		{ID: 30, Body: "## Goal\nA pasted spec\n" + quoted, CreatedAt: time.Unix(10, 0)},
-	})
+	}, 42)
 	in.References = &ReferenceContext{
 		Omitted: 1, Limit: "context_bytes",
 		Sources: []ReferenceSource{
@@ -279,20 +279,20 @@ func TestBuildSpecInputBounds(t *testing.T) {
 		for i := maxThreadComments; i >= 0; i-- {
 			comments = append(comments, github.Comment{ID: int64(100 + i), Body: fmt.Sprint(i)})
 		}
-		in := buildSpecInput(d, github.Issue{}, comments)
+		in := buildSpecInput(d, github.Issue{}, comments, 42)
 		if !in.Truncated || len(in.Comments) != maxThreadComments || in.Comments[0].Text != "1" || in.Comments[maxThreadComments-1].Text != fmt.Sprint(maxThreadComments) {
 			t.Fatalf("wrong comment window: %+v", in)
 		}
 	})
 	t.Run("upstream truncation", func(t *testing.T) {
-		if !buildSpecInput(d, github.Issue{CommentCount: 100}, nil).Truncated {
+		if !buildSpecInput(d, github.Issue{CommentCount: 100}, nil, 42).Truncated {
 			t.Fatal("missing truncation indication for unfetched comments")
 		}
 	})
 	t.Run("text budget", func(t *testing.T) {
 		in := buildSpecInput(d, github.Issue{Title: strings.Repeat("t", 513), Body: strings.Repeat("é", maxThreadBytes)}, []github.Comment{
 			{ID: 99, Body: strings.Repeat("é", maxThreadBytes)}, {ID: 100, Body: "omitted"},
-		})
+		}, 42)
 		if !in.Truncated || len(in.Comments) != 1 || len(in.Title)+len(in.Description.Text)+len(in.Comments[0].Text) > maxThreadBytes {
 			t.Fatal("expected a bounded, truncated thread")
 		}

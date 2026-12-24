@@ -272,6 +272,7 @@ func TestIgnoredDeliveriesAreNotPublished(t *testing.T) {
 	}{
 		{"no mention", "just a comment", "issue_comment", nil},
 		{"our own result", "<!-- pairwithme-result:x -->\n@pairwithmeai /spec", "issue_comment", nil},
+		{"our own typed spec", "<!-- pairwithme-spec:v1 outcome=done delivery=x -->\n\n@pairwithmeai /spec", "issue_comment", nil},
 		{"deleted", "@pairwithmeai /spec", "issue_comment", func(e *issueCommentEvent) { e.Action = "deleted" }},
 		{"other event", "@pairwithmeai /spec", "issues", nil},
 	} {
