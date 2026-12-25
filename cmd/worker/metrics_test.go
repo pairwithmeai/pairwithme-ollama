@@ -13,6 +13,41 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
 )
 
+func TestLoadMetricsToken(t *testing.T) {
+	const secret = "projects/test/secrets/metrics/versions/latest"
+	const credentials = "/test/credentials.json"
+	token := strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		name, secret, env, payload, want, wantErr string
+		loadErr                                   error
+		wantLoad                                  bool
+	}{
+		{name: "Secret Manager", secret: secret, payload: token, want: token, wantLoad: true},
+		{name: "Kubernetes Secret", env: token, want: token},
+		{name: "both sources", secret: secret, env: token, wantErr: "choose only one"},
+		{name: "access failure", secret: secret, wantErr: "load metrics token", loadErr: errors.New("denied"), wantLoad: true},
+		{name: "short secret", secret: secret, payload: "short", wantErr: "at least 32", wantLoad: true},
+		{name: "missing token", wantErr: "at least 32"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			got, err := loadMetricsToken(t.Context(), tc.secret, tc.env, credentials, func(_ context.Context, name, file string) (string, error) {
+				called = true
+				if name != secret || file != credentials {
+					t.Errorf("loader called with wrong resource or credentials file")
+				}
+				return tc.payload, tc.loadErr
+			})
+			if called != tc.wantLoad || got != tc.want {
+				t.Fatal("unexpected token source or result")
+			}
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestWorkerMetrics(t *testing.T) {
 	metrics := newWorkerMetrics()
 	token := strings.Repeat("a", 32)
@@ -32,10 +67,14 @@ func TestWorkerMetrics(t *testing.T) {
 		}
 		return snapshot
 	}
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated metrics status = %d", rec.Code)
+	for _, auth := range []string{"", "Bearer " + strings.Repeat("b", 32)} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		req.Header.Set("Authorization", auth)
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated metrics status = %d", rec.Code)
+		}
 	}
 
 	var nacked bool

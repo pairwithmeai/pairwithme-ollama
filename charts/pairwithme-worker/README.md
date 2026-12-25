@@ -65,7 +65,18 @@ For a linked Google service account, set `serviceAccount.annotations` with `iam.
 
 ### Expose worker metrics to the platform
 
-Set `metrics.secretName` to an existing Kubernetes Secret in the worker namespace with a `token` key (at least 32 characters). The chart enables `GET /metrics` on `<worker-deployment>-metrics:9091` as an internal ClusterIP Service. Configure the platform to send `Authorization: Bearer <token>`. Do not expose this endpoint through a public Ingress. Restrict access to the platform; use TLS or a service mesh on untrusted networks. For local testing, port-forward the Service. An empty `metrics.secretName` leaves the listener and Service disabled.
+To load the metrics bearer token from GCP Secret Manager, set this in your worker Helm values:
+
+```yaml
+metrics:
+  tokenSecret: projects/1045169785700/secrets/ollama-metrics-token/versions/latest
+```
+
+Grant the worker’s GKE Workload Identity `roles/secretmanager.secretAccessor` on that secret. The worker reads the token at startup; restart the worker to pick up a new version after rotating the token. If the worker cannot load the token, it fails startup rather than serving unauthenticated metrics.
+
+Alternatively, set `metrics.secretName` to an existing Kubernetes Secret in the worker namespace with a `token` key. Choose only one source; the token must be at least 32 characters. Leaving both unset disables the metrics listener and Service.
+
+The chart enables `GET /metrics` on `<worker-deployment>-metrics:9091` as an internal ClusterIP Service. Configure the platform to send `Authorization: Bearer <token>`. Do not expose this endpoint through a public Ingress. Restrict access to the platform; use TLS or a service mesh on untrusted networks. For local testing, port-forward the Service.
 
 The JSON response reports one process's delivery and sandbox job counters and reset time. It does not contain job content or IDs. When trace export is enabled, new `worker.run` spans carry `pairwithme.worker.variant=ollama` so the platform can distinguish them from other workers in a shared trace project.
 
