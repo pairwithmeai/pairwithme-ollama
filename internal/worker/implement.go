@@ -54,6 +54,7 @@ type implementationRun struct {
 	d      events.GitHubCommandDetected
 	appID  int64
 	branch string
+	react  func(string)
 }
 
 func (c Consumer) handleImplement(ctx context.Context, msg queue.Message, d events.GitHubCommandDetected) {
@@ -68,8 +69,16 @@ func (c Consumer) handleImplement(ctx context.Context, msg queue.Message, d even
 		return
 	}
 	hash := sha256.Sum256([]byte(d.DeliveryID))
-	run := implementationRun{c.Implement, d, c.GitHubAppID, fmt.Sprintf("pairwithme/issue-%d-%x", d.Target.Number, hash[:16])}
+	react, closeReactions := commentReactions(ctx, c.Reactions, d)
+	defer closeReactions()
+	run := implementationRun{
+		Implementation: c.Implement, d: d, appID: c.GitHubAppID,
+		branch: fmt.Sprintf("pairwithme/issue-%d-%x", d.Target.Number, hash[:16]), react: react,
+	}
 	result, err := run.execute(ctx)
+	if err == nil && result != nil {
+		react(github.ReactionRocket)
+	}
 	if result != nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("run.status", result.Outcome))
 	}
@@ -119,8 +128,10 @@ func (r implementationRun) execute(ctx context.Context) (final *implementationRe
 	}
 	if r.hasTerminal(comments) {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("duplicate", true), attribute.String("run.status", "duplicate"))
+		r.react(github.ReactionRocket)
 		return nil, nil
 	}
+	r.react(github.ReactionEyes)
 	if !allowed {
 		return r.finish(prep, 0, implementationResult{Outcome: "refused"}, "`/implement` requires write access to this repository.")
 	}
@@ -169,7 +180,8 @@ func (r implementationRun) execute(ctx context.Context) (final *implementationRe
 	}
 	preparing.End()
 	cancelPrep()
-	result, err := r.Run(ctx, d.DeliveryID, prompt, files, archive.Data)
+	runCtx := sandbox.WithStartedCallback(ctx, func() { r.react(github.ReactionThumbsUp) })
+	result, err := r.Run(runCtx, d.DeliveryID, prompt, files, archive.Data)
 	archive.Data = nil
 	if err != nil {
 		return nil, err
@@ -236,6 +248,7 @@ func (r implementationRun) execute(ctx context.Context) (final *implementationRe
 		return nil, err
 	}
 	if r.hasTerminal(comments) {
+		r.react(github.ReactionRocket)
 		return nil, nil
 	}
 	state, err = r.publicationState(publication, comments)

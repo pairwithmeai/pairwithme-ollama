@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jbrisbin/pairwithme/internal/secrets"
@@ -45,9 +46,11 @@ type Client struct {
 	http *http.Client
 	apps *appTokens
 
-	readMu            sync.Mutex
-	readTokens        map[readScope]*appTokens
-	publicationTokens *appTokens
+	readMu               sync.Mutex
+	readTokens           map[readScope]*appTokens
+	publicationTokens    *appTokens
+	reviewReactionTokens *appTokens
+	reactionLogin        atomic.Pointer[string]
 }
 
 // Open resolves credentials and builds a client.
@@ -118,6 +121,9 @@ func (c *Client) DropInstallationToken(installationID int64) {
 	}
 	if c.publicationTokens != nil {
 		c.publicationTokens.Drop(installationID)
+	}
+	if c.reviewReactionTokens != nil {
+		c.reviewReactionTokens.Drop(installationID)
 	}
 }
 

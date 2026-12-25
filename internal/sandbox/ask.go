@@ -119,6 +119,7 @@ func (c *Client) runObservedTask(ctx context.Context, pod AgentPod, task Task, a
 	if err != nil {
 		return Result{}, err
 	}
+	notifyStarted(ctx)
 	run, cancel := context.WithTimeout(ctx, timeout+grace)
 	defer cancel()
 	attach, attaching := events.StartSpan(run, "sandbox.attach")

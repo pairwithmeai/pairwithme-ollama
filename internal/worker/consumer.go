@@ -49,6 +49,7 @@ type Consumer struct {
 	GitHubAppID  int64
 	SenderIDs    []int64
 	GitHub       GitHubClient
+	Reactions    commentReactor
 	Ask          func(ctx context.Context, id, question string) (sandbox.Result, error)
 	Spec         func(ctx context.Context, id string, input SpecInput) (sandbox.Result, error)
 	ResolveSpec  func(ctx context.Context, input SpecInput) *ReferenceContext
@@ -124,6 +125,8 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		return
 	}
 
+	react, closeReactions := commentReactions(ctx, c.Reactions, d)
+	defer closeReactions()
 	prep, preparing := events.StartSpan(ctx, "worker.prepare")
 	defer preparing.End()
 	prompt := d.Comment.Body
@@ -159,6 +162,7 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 			if duplicate {
 				span.SetAttributes(attribute.Bool("duplicate", true), attribute.String("run.status", "duplicate"))
 				slog.InfoContext(prep, "duplicate delivery already answered on GitHub", "delivery_id", d.DeliveryID)
+				react(github.ReactionRocket)
 				message.Ack()
 				return
 			}
@@ -170,6 +174,7 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 		}
 	}
 
+	react(github.ReactionEyes)
 	if d.Command == events.Spec && c.ResolveSpec != nil {
 		refs, resolving := events.StartSpan(prep, "worker.resolve_references")
 		specInput.References = c.ResolveSpec(refs, specInput)
@@ -177,10 +182,11 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 	}
 	preparing.End()
 	var result sandbox.Result
+	runCtx := sandbox.WithStartedCallback(ctx, func() { react(github.ReactionThumbsUp) })
 	if d.Command == events.Spec {
-		result, err = c.Spec(ctx, d.DeliveryID, specInput)
+		result, err = c.Spec(runCtx, d.DeliveryID, specInput)
 	} else {
-		result, err = c.Ask(ctx, d.DeliveryID, prompt)
+		result, err = c.Ask(runCtx, d.DeliveryID, prompt)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "sandbox request will retry", "message_id", message.ID, "error", err)
@@ -207,6 +213,7 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 			message.Nack()
 			return
 		}
+		react(github.ReactionRocket)
 	}
 
 	span.SetAttributes(events.SafeTraceAttributes(attribute.String("run.status", result.Outcome))...)
