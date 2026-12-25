@@ -105,10 +105,25 @@ func (m *workerMetrics) handler(token string) http.Handler {
 	return mux
 }
 
-func (m *workerMetrics) start(address, token string) (func(), error) {
-	if len(token) < 32 {
-		return nil, fmt.Errorf("PAIRWITHME_METRICS_TOKEN must contain at least 32 characters when worker metrics are enabled")
+func loadMetricsToken(ctx context.Context, secret, envToken, credentialsFile string, load func(context.Context, string, string) (string, error)) (string, error) {
+	token := envToken
+	if secret != "" {
+		if envToken != "" {
+			return "", fmt.Errorf("choose only one of --metrics.token-secret and PAIRWITHME_METRICS_TOKEN")
+		}
+		var err error
+		token, err = load(ctx, secret, credentialsFile)
+		if err != nil {
+			return "", fmt.Errorf("load metrics token: %w", err)
+		}
 	}
+	if len(token) < 32 {
+		return "", fmt.Errorf("metrics bearer token must contain at least 32 characters when worker metrics are enabled")
+	}
+	return token, nil
+}
+
+func (m *workerMetrics) start(address, token string) (func(), error) {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("listen for worker metrics: %w", err)

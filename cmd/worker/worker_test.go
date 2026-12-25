@@ -32,7 +32,11 @@ func TestWorkerFlags(t *testing.T) {
 	if code := Run(ctx, append(args, "--sandbox.cpu=250m", "--sandbox.memory=512Mi"), &stdout, &stderr); code != 0 {
 		t.Fatalf("valid sandbox resource flags: exit code %d: %s", code, &stderr)
 	}
+	if code := Run(ctx, append(args, "--metrics.token-secret=projects/1045169785700/secrets/ollama-metrics-token/versions/latest"), &stdout, &stderr); code != 0 {
+		t.Fatalf("valid metrics secret: exit code %d: %s", code, &stderr)
+	}
 	for _, tc := range []struct{ flag, message string }{
+		{"--metrics.token-secret=projects/test/secrets/metrics", "versions/VERSION"},
 		{"--ollama.url-file=", "url-file"},
 		{"--ollama.token-secret=projects/test/secrets/tunnel-token", "versions/VERSION"},
 		{"--ollama.token-secret=", "choose exactly one"},

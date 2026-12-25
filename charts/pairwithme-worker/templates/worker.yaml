@@ -11,6 +11,12 @@
 {{- if or (and $tokenSecret $secretName) (not (or $tokenSecret $secretName)) }}
 {{- fail "choose exactly one of ollama.tokenSecret and ollama.secretName" }}
 {{- end }}
+{{- $metricsTokenSecret := .Values.metrics.tokenSecret -}}
+{{- $metricsSecretName := .Values.metrics.secretName -}}
+{{- $metricsEnabled := or $metricsTokenSecret $metricsSecretName -}}
+{{- if and $metricsTokenSecret $metricsSecretName }}
+{{- fail "choose only one of metrics.tokenSecret and metrics.secretName" }}
+{{- end }}
 {{- $ghAppID := required "github.appID is required" .Values.github.appID -}}
 {{- $ghKeySecret := .Values.github.privateKeySecret -}}
 {{- $ghKeySecretName := .Values.github.privateKeySecretName -}}
@@ -167,16 +173,21 @@ spec:
             {{- else }}
             - --ollama.token-file=/var/run/secrets/pairwithme/ollama/token
             {{- end }}
-          {{- with .Values.metrics.secretName }}
+            {{- with $metricsTokenSecret }}
+            - {{ printf "--metrics.token-secret=%s" . | quote }}
+            {{- end }}
+          {{- if $metricsEnabled }}
           ports:
             - {name: metrics, containerPort: 9091}
           env:
             - {name: PAIRWITHME_METRICS_LISTEN, value: ":9091"}
+            {{- with $metricsSecretName }}
             - name: PAIRWITHME_METRICS_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ . | quote }}
                   key: token
+            {{- end }}
           {{- end }}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
@@ -231,7 +242,7 @@ spec:
             items:
               - {key: private-key.pem, path: private-key.pem}
         {{- end }}
-{{- if .Values.metrics.secretName }}
+{{- if $metricsEnabled }}
 ---
 apiVersion: v1
 kind: Service

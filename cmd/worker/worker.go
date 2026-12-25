@@ -55,6 +55,9 @@ type options struct {
 		Timeout   time.Duration `default:"10m" usage:"Maximum model task runtime, excluding pod startup"`
 		MaxTurns  int           `config:"max-turns" default:"20" usage:"Maximum model turns per request"`
 	}
+	Metrics struct {
+		TokenSecret string `usage:"Secret Manager version resource containing the metrics bearer token"`
+	}
 	Ollama struct {
 		URLFile       string `config:"url-file" required:"true" usage:"File containing the Ollama HTTPS tunnel URL"`
 		Model         string `required:"true" usage:"Exact Ollama model tag"`
@@ -156,6 +159,9 @@ func (o *options) validate() ([]int64, error) {
 	}
 	if o.Ollama.TokenSecret != "" && !secrets.ValidVersion(o.Ollama.TokenSecret) {
 		return nil, errors.New("--ollama.token-secret must be projects/PROJECT/secrets/SECRET/versions/VERSION (a number or latest)")
+	}
+	if o.Metrics.TokenSecret != "" && !secrets.ValidVersion(o.Metrics.TokenSecret) {
+		return nil, errors.New("--metrics.token-secret must be projects/PROJECT/secrets/SECRET/versions/VERSION (a number or latest)")
 	}
 	if o.Ollama.ContextWindow <= 0 || o.Ollama.MaxTokens <= 0 {
 		return nil, errors.New("--ollama.context-window and --ollama.max-tokens must be positive")
@@ -277,7 +283,11 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 	resolver := worker.ReferenceResolver{GitHub: gh, Timeout: o.Spec.ReferenceTimeout, AllowedCrossRepo: allowlist}
 	metrics := newWorkerMetrics()
 	if address := os.Getenv("PAIRWITHME_METRICS_LISTEN"); address != "" {
-		stop, err := metrics.start(address, os.Getenv("PAIRWITHME_METRICS_TOKEN"))
+		metricsToken, err := loadMetricsToken(ctx, o.Metrics.TokenSecret, os.Getenv("PAIRWITHME_METRICS_TOKEN"), o.GCP.CredentialsFile, secrets.LoadToken)
+		if err != nil {
+			return err
+		}
+		stop, err := metrics.start(address, metricsToken)
 		if err != nil {
 			return err
 		}
