@@ -65,13 +65,13 @@ type Progress struct {
 
 // Event is one stdout line from the sandbox agent.
 type Event struct {
-	Chat     []byte    `json:"chat,omitempty"`
-	Query    string    `json:"query,omitempty"`    // repository search only
-	Activity string    `json:"activity,omitempty"` // only tool execution starts
-	Type     string    `json:"type"`               // chat, log, heartbeat or result
-	Msg      string    `json:"msg,omitempty"`
-	Result   *Result   `json:"result,omitempty"`
-	Progress *Progress `json:"progress,omitempty"`
+	Chat                    []byte    `json:"chat,omitempty"`
+	RepositorySearchRequest           // fields used only by repository_search events
+	Activity                string    `json:"activity,omitempty"` // only tool execution starts
+	Type                    string    `json:"type"`               // chat, log, heartbeat or result
+	Msg                     string    `json:"msg,omitempty"`
+	Result                  *Result   `json:"result,omitempty"`
+	Progress                *Progress `json:"progress,omitempty"`
 }
 
 // Outcomes reported in Result.Outcome.

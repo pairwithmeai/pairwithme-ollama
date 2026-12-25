@@ -78,7 +78,7 @@ func (c *Client) inferForComment(ctx context.Context, pod AgentPod, id, prompt, 
 		pod.WorkSize = "1Gi"
 	}
 	if search != nil {
-		task.Tools = append(task.Tools, RepositorySearchTool)
+		task.Tools = append(task.Tools, RepositorySearchTool, RepositoryPullDiffTool)
 	}
 	return c.runObservedTask(ctx, pod, task, bytes.NewReader(archive), endpoint, timeout, nil, search)
 }
@@ -176,7 +176,7 @@ func (c *Client) runObservedTask(ctx context.Context, pod AgentPod, task Task, a
 		chat = endpoint.relayObserved(stream, task.MaxTurns, tracker.modelContext)
 	}
 	var searched bool
-	var searchReply func(string) error
+	var searchReply func(RepositorySearchRequest) error
 	if search != nil {
 		searchReply = repositorySearchRelay(agent, stream, search, &searched)
 	}
@@ -212,7 +212,7 @@ func readTaskResult(r io.Reader, events *EventStream, chat func([]byte) error) (
 	return readObservedResult(r, events, chat, nil, nil)
 }
 
-func readObservedResult(r io.Reader, events *EventStream, chat func([]byte) error, progress func(Progress) error, search func(string) error) (Result, error) {
+func readObservedResult(r io.Reader, events *EventStream, chat func([]byte) error, progress func(Progress) error, search func(RepositorySearchRequest) error) (Result, error) {
 	lines := bufio.NewScanner(r)
 	lines.Buffer(make([]byte, 4096), MaxEventLineBytes)
 	for lines.Scan() {
@@ -233,7 +233,7 @@ func readObservedResult(r io.Reader, events *EventStream, chat func([]byte) erro
 			if search == nil {
 				return Result{}, errors.New("unexpected repository search")
 			}
-			if err := search(event.Query); err != nil {
+			if err := search(event.RepositorySearchRequest); err != nil {
 				return Result{}, err
 			}
 			continue

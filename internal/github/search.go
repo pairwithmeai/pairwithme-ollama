@@ -13,6 +13,8 @@ import (
 const (
 	searchResultLimit    = 5
 	readRepositorySearch = "repository_search"
+	searchPullFileLimit  = 16
+	searchPullPatchBytes = 12 << 10
 )
 
 var ErrSearchQuery = errors.New("use 1–200 bytes of search keywords, without GitHub qualifiers or operators")
@@ -115,4 +117,30 @@ func (c *Client) SearchRepository(ctx context.Context, inst, id int64, repo stri
 		hits = append(hits, hit)
 	}
 	return hits, partial, nil
+}
+
+// SearchPullFiles returns bounded implementation evidence for one PR in the
+// same repository. It never follows a URL supplied by search or the model.
+func (c *Client) SearchPullFiles(ctx context.Context, inst, id int64, repo string, number int64) ([]PullFile, bool, error) {
+	if number <= 0 {
+		return nil, false, ErrReferenceDenied
+	}
+	reader, err := c.ReferenceReader(inst, id, repo, false)
+	if err != nil {
+		return nil, false, err
+	}
+	ctx = WithReferenceBudget(ctx, 3, 2<<20, 1<<20)
+	files, partial, err := reader.PullFiles(ctx, number, searchPullFileLimit)
+	if err != nil || len(files) == 0 {
+		return files, partial, err
+	}
+	// Share the patch budget so a large early file doesn't starve later ones.
+	limit := min(2500, searchPullPatchBytes/len(files))
+	for i := range files {
+		file := &files[i]
+		partial = partial || file.Patch == "" || len(file.Patch) > limit || len(file.Filename) > 512
+		file.Patch = Truncate(file.Patch, limit)
+		file.Filename = Truncate(file.Filename, 512)
+	}
+	return files, partial, nil
 }
