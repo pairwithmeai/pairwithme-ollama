@@ -131,6 +131,9 @@ spec:
             {{- end }}
             - {{ printf "--repository-id=%s" (toString (required "repositoryID is required" .Values.repositoryID)) | quote }}
             - {{ printf "--sender-ids=%s" (toString (required "senderIDs is required" .Values.senderIDs)) | quote }}
+            {{- if .Values.ask.repositorySearch }}
+            - --ask.repository-search=true
+            {{- end }}
             - {{ printf "--spec.reference-timeout=%s" .Values.spec.referenceTimeout | quote }}
             {{- with .Values.spec.referenceAllowlist }}
             - {{ printf "--spec.reference-allowlist=%s" (join "," .) | quote }}

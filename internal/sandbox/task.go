@@ -7,7 +7,8 @@ package sandbox
 //	stdout: encrypted Event lines; result terminates the run.
 //
 // After the archive, each chat event receives a sequence of ChatReply
-// lines on stdin, ending with Done. Only one request is in flight.
+// lines on stdin, ending with Done. A repository_search event receives one
+// RepositorySearchReply line. Only one request is in flight.
 
 // Task is everything one sandbox run needs besides the source archive.
 type Task struct {
@@ -39,11 +40,12 @@ type Model struct {
 // Event types. A heartbeat carries nothing; it keeps the attach stream from
 // going idle while pi runs a long command.
 const (
-	EventChat      = "chat"
-	EventLog       = "log"
-	EventHeartbeat = "heartbeat"
-	EventResult    = "result"
-	EventProgress  = "progress"
+	EventChat             = "chat"
+	EventRepositorySearch = "repository_search"
+	EventLog              = "log"
+	EventHeartbeat        = "heartbeat"
+	EventResult           = "result"
+	EventProgress         = "progress"
 )
 
 // Progress contains lifecycle metadata only, never model text or tool arguments.
@@ -64,6 +66,7 @@ type Progress struct {
 // Event is one stdout line from the sandbox agent.
 type Event struct {
 	Chat     []byte    `json:"chat,omitempty"`
+	Query    string    `json:"query,omitempty"`    // repository search only
 	Activity string    `json:"activity,omitempty"` // only tool execution starts
 	Type     string    `json:"type"`               // chat, log, heartbeat or result
 	Msg      string    `json:"msg,omitempty"`
@@ -107,6 +110,8 @@ type Result struct {
 	Turns     int         `json:"turns,omitempty"`
 	// ToolCalls counts nonempty tool names on execution start, including failed and terminal tools.
 	ToolCalls map[string]int `json:"tool_calls,omitempty"`
+	// RepositoryResearch is set only by the worker after search returned hits.
+	RepositoryResearch bool `json:"-"`
 }
 
 // IsComplete reports whether the run completed its request. Missing data from

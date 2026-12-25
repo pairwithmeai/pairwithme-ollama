@@ -150,6 +150,8 @@ func (a *appTokens) mint(ctx context.Context, installationID int64) (string, tim
 		permissions = map[string]string{"contents": "write", "pull_requests": "write"}
 	} else if a.reviewReactions {
 		permissions = map[string]string{"pull_requests": "write"}
+	} else if a.readPermission == readRepositorySearch {
+		permissions = map[string]string{"issues": "read", "pull_requests": "read"}
 	} else if a.readPermission != "" {
 		permissions = map[string]string{a.readPermission: "read"}
 	}

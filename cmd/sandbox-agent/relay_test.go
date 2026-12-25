@@ -28,13 +28,44 @@ func TestShellSeesOnlyLocalModel(t *testing.T) {
 	}
 }
 
+func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
+	in := strings.NewReader("{\"hits\":[{\"number\":12}]}\n{\"data\":\"chunk\"}\n{\"done\":true}\n")
+	queries := make(chan string, 2)
+	base, closeRelay, err := startRelay(in, func([]byte) {}, func(query string) { queries <- query })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeRelay()
+	for _, test := range []struct {
+		path, request, contains string
+		status                  int
+	}{
+		{"/repository-search", `{}`, "invalid search query", 400},
+		{"/repository-search", `{"query":"retry limits"}`, `"number":12`, 200},
+		{"/chat/completions", `{}`, "data: chunk\n\ndata: [DONE]", 200},
+	} {
+		resp, err := http.Post(base+test.path, "application/json", strings.NewReader(test.request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != test.status || !strings.Contains(string(body), test.contains) {
+			t.Fatalf("%s: status %d, body %q, err %v", test.path, resp.StatusCode, body, err)
+		}
+	}
+	if len(queries) != 1 || <-queries != "retry limits" {
+		t.Fatal("unexpected relayed queries")
+	}
+}
+
 func TestLoopbackRelay(t *testing.T) {
 	in := strings.NewReader("{\"data\":\"chunk\"}\n{\"done\":true}\n{\"done\":true,\"failed\":true}\n")
 	url, closeRelay, err := startRelay(in, func(body []byte) {
 		if string(body) != "{}" {
 			t.Error("wrong body")
 		}
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +76,7 @@ func TestLoopbackRelay(t *testing.T) {
 		body   string
 	}{
 		{"/models", 404, "404 page not found\n"},
+		{"/repository-search", 404, "404 page not found\n"},
 		{"/chat/completions", 200, "data: chunk\n\ndata: [DONE]\n\n"},
 		{"/chat/completions", 502, "model request failed\n"},
 	} {

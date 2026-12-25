@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jbrisbin/pairwithme/internal/events"
 	"github.com/jbrisbin/pairwithme/internal/messaging"
 	"github.com/jbrisbin/pairwithme/internal/queue"
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
@@ -86,8 +87,8 @@ func TestWebhookToWorkerAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls, acks := 0, 0
-	consumer := worker.Consumer{RepositoryID: 100, SenderIDs: []int64{101}, Ask: func(_ context.Context, id, question string) (sandbox.Result, error) {
-		if id != "test-delivery" || question != "/ask example" {
+	consumer := worker.Consumer{RepositoryID: 100, SenderIDs: []int64{101}, Ask: func(_ context.Context, d events.GitHubCommandDetected, question string) (sandbox.Result, error) {
+		if d.DeliveryID != "test-delivery" || question != "/ask example" {
 			t.Fatal("unexpected command")
 		}
 		calls++

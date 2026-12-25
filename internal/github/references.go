@@ -129,22 +129,30 @@ func (r *ReferenceReader) get(ctx context.Context, permission, suffix string, ou
 	if referenceBudgetFrom(ctx) == nil {
 		return ErrReferenceBudget
 	}
-	token, err := r.client.referenceTokens(readScope{r.id, permission}).Token(ctx, r.inst)
+	token, err := r.verifiedToken(ctx, permission)
 	if err != nil {
 		return err
+	}
+	_, _, err = r.client.requestWithBearer(ctx, token, http.MethodGet, r.path+suffix, "", nil, out)
+	return err
+}
+
+func (r *ReferenceReader) verifiedToken(ctx context.Context, permission string) (string, error) {
+	token, err := r.client.referenceTokens(readScope{r.id, permission}).Token(ctx, r.inst)
+	if err != nil {
+		return "", err
 	}
 	if !r.verified {
 		var metadata struct{ ID int64 }
 		if _, _, err := r.client.requestWithBearer(ctx, token, http.MethodGet, r.path, "", nil, &metadata); err != nil {
-			return err
+			return "", err
 		}
 		if metadata.ID != r.id {
-			return ErrReferenceDenied
+			return "", ErrReferenceDenied
 		}
 		r.verified = true
 	}
-	_, _, err = r.client.requestWithBearer(ctx, token, http.MethodGet, r.path+suffix, "", nil, out)
-	return err
+	return token, nil
 }
 
 func (r *ReferenceReader) Conversation(ctx context.Context, number int64, pull bool) (Issue, error) {

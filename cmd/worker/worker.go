@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jbrisbin/pairwithme/internal/config"
+	"github.com/jbrisbin/pairwithme/internal/events"
 	"github.com/jbrisbin/pairwithme/internal/github"
 	"github.com/jbrisbin/pairwithme/internal/messaging"
 	"github.com/jbrisbin/pairwithme/internal/queue"
@@ -36,7 +37,10 @@ type options struct {
 	GitHub       github.Config              `config:"github"`
 	ResultTopic  string                     `usage:"Optional Pub/Sub topic for sandbox results (not the webhook input topic)"`
 	RepositoryID int64                      `required:"true" usage:"GitHub repository ID allowed to launch sandbox requests"`
-	Spec         struct {
+	Ask          struct {
+		RepositorySearch bool `config:"repository-search" usage:"Enable read-only issue and PR search for /ask"`
+	}
+	Spec struct {
 		ReferenceTimeout   time.Duration `config:"reference-timeout" default:"8s" usage:"Whole /spec GitHub reference resolution deadline"`
 		ReferenceAllowlist []string      `config:"reference-allowlist" usage:"CSV of cross-repository /spec read grants (owner/repo=repository-ID)"`
 	}
@@ -300,9 +304,26 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		SenderIDs:    senderIDs,
 		GitHub:       gh,
 		Reactions:    gh,
-		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
+		Ask: func(ctx context.Context, d events.GitHubCommandDetected, question string) (sandbox.Result, error) {
+			var search sandbox.RepositorySearch
+			if o.Ask.RepositorySearch {
+				search = func(ctx context.Context, query string) sandbox.RepositorySearchReply {
+					hits, partial, err := gh.SearchRepository(ctx, d.InstallationID, d.Repository.ID, d.Repository.FullName, d.Target.Number, query)
+					switch {
+					case errors.Is(err, github.ErrSearchQuery):
+						return sandbox.RepositorySearchReply{Error: github.ErrSearchQuery.Error()}
+					case err != nil:
+						return sandbox.RepositorySearchReply{Error: "Repository search is unavailable."}
+					}
+					reply := sandbox.RepositorySearchReply{Hits: make([]sandbox.RepositoryHit, 0, len(hits)), Partial: partial}
+					for _, hit := range hits {
+						reply.Hits = append(reply.Hits, sandbox.RepositoryHit(hit))
+					}
+					return reply
+				}
+			}
 			return metrics.sandbox(func() (sandbox.Result, error) {
-				return client.Ask(ctx, o.sandboxPod(o.Sandbox.Image), id, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)
+				return client.AskWithRepositorySearch(ctx, o.sandboxPod(o.Sandbox.Image), d.DeliveryID, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns, search)
 			})
 		},
 		Spec: func(ctx context.Context, id string, input worker.SpecInput) (sandbox.Result, error) {

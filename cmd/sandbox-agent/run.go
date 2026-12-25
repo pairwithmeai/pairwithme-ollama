@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -38,9 +39,10 @@ type Config struct {
 
 	ExtraEnv []string // appended to pi's environment (tests)
 
-	SendChat func([]byte)
-	ToolLog  func(message, activity string) // tool starts only; ordinary diagnostics do not count
-	Progress func(sandbox.Progress)
+	SendChat             func([]byte)
+	SendRepositorySearch func(string)
+	ToolLog              func(message, activity string) // tool starts only; ordinary diagnostics do not count
+	Progress             func(sandbox.Progress)
 }
 
 func (c *Config) defaults() {
@@ -127,11 +129,19 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	if err := writeContext(cfg.contextDir(), task.Context); err != nil {
 		return fail("context: %v", err)
 	}
-	baseURL, closeRelay, err := startRelay(in, cfg.SendChat)
+	var search func(string)
+	if slices.Contains(task.Tools, sandbox.RepositorySearchTool) {
+		search = cfg.SendRepositorySearch
+	}
+	baseURL, closeRelay, err := startRelay(in, cfg.SendChat, search)
 	if err != nil {
 		return fail("start model relay: %v", err)
 	}
 	defer closeRelay()
+	if search != nil {
+		searchURL := strings.TrimSuffix(baseURL, "/v1") + sandbox.RepositorySearchPath
+		cfg.ExtraEnv = append(append([]string(nil), cfg.ExtraEnv...), "PAIRWITHME_REPOSITORY_SEARCH_URL="+searchURL)
+	}
 	args, err := preparePi(cfg, task, baseURL)
 	if err != nil {
 		return fail("pi config: %v", err)
