@@ -29,9 +29,9 @@ func TestShellSeesOnlyLocalModel(t *testing.T) {
 }
 
 func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
-	in := strings.NewReader("{\"hits\":[{\"number\":12}]}\n{\"data\":\"chunk\"}\n{\"done\":true}\n")
-	queries := make(chan string, 2)
-	base, closeRelay, err := startRelay(in, func([]byte) {}, func(query string) { queries <- query })
+	in := strings.NewReader("{\"hits\":[{\"number\":12}]}\n{\"diff\":{\"number\":12,\"files\":[{\"filename\":\"reactions.go\",\"patch\":\"+react(ReactionRocket)\"}]}}\n{\"data\":\"chunk\"}\n{\"done\":true}\n")
+	queries := make(chan sandbox.RepositorySearchRequest, 3)
+	base, closeRelay, err := startRelay(in, func([]byte) {}, func(req sandbox.RepositorySearchRequest) { queries <- req })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,8 +40,10 @@ func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
 		path, request, contains string
 		status                  int
 	}{
-		{"/repository-search", `{}`, "invalid search query", 400},
+		{"/repository-search", `{}`, "invalid repository lookup", 400},
+		{"/repository-search", `{"query":"retry limits","pull_request":12}`, "invalid repository lookup", 400},
 		{"/repository-search", `{"query":"retry limits"}`, `"number":12`, 200},
+		{"/repository-search", `{"pull_request":12}`, `+react(ReactionRocket)`, 200},
 		{"/chat/completions", `{}`, "data: chunk\n\ndata: [DONE]", 200},
 	} {
 		resp, err := http.Post(base+test.path, "application/json", strings.NewReader(test.request))
@@ -54,7 +56,7 @@ func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
 			t.Fatalf("%s: status %d, body %q, err %v", test.path, resp.StatusCode, body, err)
 		}
 	}
-	if len(queries) != 1 || <-queries != "retry limits" {
+	if len(queries) != 2 || (<-queries).Query != "retry limits" || (<-queries).PullRequest != 12 {
 		t.Fatal("unexpected relayed queries")
 	}
 }

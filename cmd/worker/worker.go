@@ -307,8 +307,19 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		Ask: func(ctx context.Context, d events.GitHubCommandDetected, question string) (sandbox.Result, error) {
 			var search sandbox.RepositorySearch
 			if o.Ask.RepositorySearch {
-				search = func(ctx context.Context, query string) sandbox.RepositorySearchReply {
-					hits, partial, err := gh.SearchRepository(ctx, d.InstallationID, d.Repository.ID, d.Repository.FullName, d.Target.Number, query)
+				search = func(ctx context.Context, req sandbox.RepositorySearchRequest) sandbox.RepositorySearchReply {
+					if req.PullRequest > 0 {
+						files, partial, err := gh.SearchPullFiles(ctx, d.InstallationID, d.Repository.ID, d.Repository.FullName, req.PullRequest)
+						if err != nil {
+							return sandbox.RepositorySearchReply{Error: "Pull request diff is unavailable."}
+						}
+						diff := &sandbox.RepositoryPullDiff{Number: req.PullRequest, Files: make([]sandbox.RepositoryPullFile, 0, len(files))}
+						for _, file := range files {
+							diff.Files = append(diff.Files, sandbox.RepositoryPullFile(file))
+						}
+						return sandbox.RepositorySearchReply{Diff: diff, Partial: partial}
+					}
+					hits, partial, err := gh.SearchRepository(ctx, d.InstallationID, d.Repository.ID, d.Repository.FullName, d.Target.Number, req.Query)
 					switch {
 					case errors.Is(err, github.ErrSearchQuery):
 						return sandbox.RepositorySearchReply{Error: github.ErrSearchQuery.Error()}

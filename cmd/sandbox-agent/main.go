@@ -56,7 +56,9 @@ func main() {
 	}
 	out := &eventWriter{w: bufio.NewWriter(os.Stdout), events: events}
 	cfg.SendChat = func(body []byte) { out.write(sandbox.Event{Type: sandbox.EventChat, Chat: body}) }
-	cfg.SendRepositorySearch = func(query string) { out.write(sandbox.Event{Type: sandbox.EventRepositorySearch, Query: query}) }
+	cfg.SendRepositorySearch = func(req sandbox.RepositorySearchRequest) {
+		out.write(sandbox.Event{Type: sandbox.EventRepositorySearch, RepositorySearchRequest: req})
+	}
 	cfg.Progress = func(p sandbox.Progress) { out.write(sandbox.Event{Type: sandbox.EventProgress, Progress: &p}) }
 	stopBeat := out.heartbeat(heartbeatEvery)
 	cfg.ToolLog = func(msg, activity string) {

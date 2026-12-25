@@ -40,7 +40,7 @@ type Config struct {
 	ExtraEnv []string // appended to pi's environment (tests)
 
 	SendChat             func([]byte)
-	SendRepositorySearch func(string)
+	SendRepositorySearch func(sandbox.RepositorySearchRequest)
 	ToolLog              func(message, activity string) // tool starts only; ordinary diagnostics do not count
 	Progress             func(sandbox.Progress)
 }
@@ -129,7 +129,7 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	if err := writeContext(cfg.contextDir(), task.Context); err != nil {
 		return fail("context: %v", err)
 	}
-	var search func(string)
+	var search func(sandbox.RepositorySearchRequest)
 	if slices.Contains(task.Tools, sandbox.RepositorySearchTool) {
 		search = cfg.SendRepositorySearch
 	}
@@ -141,6 +141,9 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	if search != nil {
 		searchURL := strings.TrimSuffix(baseURL, "/v1") + sandbox.RepositorySearchPath
 		cfg.ExtraEnv = append(append([]string(nil), cfg.ExtraEnv...), "PAIRWITHME_REPOSITORY_SEARCH_URL="+searchURL)
+		if slices.Contains(task.Tools, sandbox.RepositoryPullDiffTool) {
+			cfg.ExtraEnv = append(cfg.ExtraEnv, "PAIRWITHME_REPOSITORY_PR_DIFF=1")
+		}
 	}
 	args, err := preparePi(cfg, task, baseURL)
 	if err != nil {

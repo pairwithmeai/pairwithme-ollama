@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestSearchRepository(t *testing.T) {
@@ -62,5 +63,56 @@ func TestSearchRepository(t *testing.T) {
 	metadataID.Store(88)
 	if _, _, err := c.SearchRepository(t.Context(), 7, 23, "acme/app", 99, "Webhook retry"); !errors.Is(err, ErrReferenceDenied) || searched.Load() != 1 {
 		t.Fatalf("mismatched repository was searched: calls=%d, err=%v", searched.Load(), err)
+	}
+}
+
+func TestSearchPullFilesStaysInAuthorizedRepository(t *testing.T) {
+	var readFiles, metadataID atomic.Int64
+	metadataID.Store(23)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer pulls-read" || r.Method != http.MethodGet {
+			t.Error("unexpected authorization or method")
+		}
+		switch r.URL.Path {
+		case "/repos/acme/app":
+			_ = json.NewEncoder(w).Encode(map[string]int64{"id": metadataID.Load()})
+		case "/repos/acme/app/pulls/12/files":
+			readFiles.Add(1)
+			if r.URL.Query().Get("per_page") != "17" || r.URL.Query().Get("page") != "1" {
+				t.Errorf("unexpected pagination: %s", r.URL)
+			}
+			files := []PullFile{{Filename: "reactions.go", Patch: "+react(ReactionRocket)"}, {Filename: "binary.png"}}
+			for len(files) <= searchPullFileLimit {
+				files = append(files, PullFile{Filename: "large.go", Patch: strings.Repeat("é", 3000)})
+			}
+			_ = json.NewEncoder(w).Encode(files)
+		default:
+			t.Errorf("unexpected API path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := NewWithToken(srv.URL, 7, "write-token")
+	c.apps.repositoryID = 23
+	c.readTokens = map[readScope]*appTokens{{23, "pull_requests"}: {
+		now: time.Now, cache: map[int64]cachedInstallationToken{7: {token: "pulls-read", expiry: time.Now().Add(time.Hour)}},
+	}}
+	files, partial, err := c.SearchPullFiles(t.Context(), 7, 23, "acme/app", 12)
+	if err != nil || !partial || len(files) != searchPullFileLimit || files[0].Patch != "+react(ReactionRocket)" || files[1].Patch != "" {
+		t.Fatalf("unexpected PR diff: files=%d partial=%v err=%v", len(files), partial, err)
+	}
+	total := 0
+	for _, f := range files {
+		total += len(f.Patch)
+		if !utf8.ValidString(f.Patch) {
+			t.Fatal("patch clipping broke UTF-8")
+		}
+	}
+	if total > searchPullPatchBytes {
+		t.Fatalf("patch budget exceeded: %d", total)
+	}
+	metadataID.Store(99)
+	if _, _, err := c.SearchPullFiles(t.Context(), 7, 23, "acme/app", 12); !errors.Is(err, ErrReferenceDenied) || readFiles.Load() != 1 {
+		t.Fatalf("read PR from a mismatched repository: %v", err)
 	}
 }

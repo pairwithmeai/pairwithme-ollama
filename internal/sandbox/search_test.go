@@ -21,13 +21,15 @@ func TestRepositorySearchProtocol(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, event := range []Event{
-			{Type: EventRepositorySearch, Query: "webhook retries"},
-			{Type: EventRepositorySearch, Query: strings.Repeat("x", 201)},
-			{Type: EventRepositorySearch, Query: "empty"},
-			{Type: EventRepositorySearch, Query: "over limit"},
-			{Type: EventResult, Result: &Result{Outcome: OutcomeDone, Summary: "Relevant PR #2"}},
+		var events []Event
+		for _, req := range []RepositorySearchRequest{
+			{Query: "reactions"}, {PullRequest: 2}, {Query: strings.Repeat("x", 201)},
+			{PullRequest: 2, Query: "ambiguous"}, {PullRequest: 3}, {Query: "empty"}, {Query: "over limit"},
 		} {
+			events = append(events, Event{Type: EventRepositorySearch, RepositorySearchRequest: req})
+		}
+		events = append(events, Event{Type: EventResult, Result: &Result{Outcome: OutcomeDone, Summary: "Relevant PR #2"}})
+		for _, event := range events {
 			if err := agent.WriteEvent(wire, event); err != nil {
 				t.Fatal(err)
 			}
@@ -42,28 +44,34 @@ func TestRepositorySearchProtocol(t *testing.T) {
 	var replies bytes.Buffer
 	var found bool
 	calls := 0
-	handler := repositorySearchRelay(t.Context(), &replies, func(ctx context.Context, query string) RepositorySearchReply {
+	handler := repositorySearchRelay(t.Context(), &replies, func(ctx context.Context, req RepositorySearchRequest) RepositorySearchReply {
 		calls++
 		if _, ok := ctx.Deadline(); !ok {
 			t.Error("search without a deadline")
 		}
-		if query == "webhook retries" {
+		if req.Query == "reactions" {
 			return RepositorySearchReply{Hits: []RepositoryHit{{Number: 2, Kind: "pull_request"}}}
 		}
-		if query != "empty" {
-			t.Errorf("unexpected search: %q", query)
+		if req.PullRequest == 2 && req.Query == "" {
+			return RepositorySearchReply{Diff: &RepositoryPullDiff{Number: 2, Files: []RepositoryPullFile{{Filename: "reactions.go", Patch: "+react(ReactionRocket)"}}}}
+		}
+		if req.Query != "empty" {
+			t.Errorf("unexpected lookup: %+v", req)
 		}
 		return RepositorySearchReply{}
 	}, &found)
 	result, err := readObservedResult(wire, keys, nil, nil, handler)
-	if err != nil || !found || result.Outcome != OutcomeDone || calls != 2 || result.RepositoryResearch {
+	if err != nil || !found || result.Outcome != OutcomeDone || calls != 3 || result.RepositoryResearch {
 		t.Fatalf("search protocol: found=%v result=%+v calls=%d err=%v", found, result, calls, err)
 	}
 	dec := json.NewDecoder(&replies)
-	for i, wantHitCount := range []int{1, 0, 0, 0} {
+	for i, wantError := range []bool{false, false, true, true, true, false, true} {
 		var reply RepositorySearchReply
-		if err := dec.Decode(&reply); err != nil || len(reply.Hits) != wantHitCount || (reply.Error != "") != (i == 1 || i == 3) || reply.Hits == nil {
+		if err := dec.Decode(&reply); err != nil || (reply.Error != "") != wantError || (i == 0) != (len(reply.Hits) == 1) || (i == 1) != (reply.Diff != nil) {
 			t.Fatalf("unexpected reply %d: %+v, %v", i, reply, err)
+		}
+		if i == 1 && (reply.Diff.Number != 2 || len(reply.Diff.Files) != 1 || reply.Diff.Files[0].Patch != "+react(ReactionRocket)") {
+			t.Fatalf("diff did not reach Pi intact: %+v", reply.Diff)
 		}
 	}
 	var extra any
