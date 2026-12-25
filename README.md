@@ -202,6 +202,14 @@ kubectl -n pairwithme logs -l app.kubernetes.io/name=pairwithme-worker -f
 
 A successful run posts a reply comment to the issue prefixed with `<!-- pairwithme-result:<delivery_id> -->`. GitHub renders this HTML comment marker as hidden in the browser view, but you can verify it in the raw Markdown body. The worker uses the delivery ID to avoid posting duplicate replies on retries.
 
+To retrieve the marker via GitHub CLI, run:
+```sh
+git clone your-repo  # ensure you have local access first
+gh issue view 20 --repo pairwithmeai/pairwithme-ollama --json comments \
+  --jq '.comments[] | .body | split("\n")[0] | select(startswith("<!-- pairwithme-result:"))'
+```
+This retrieves the marker comment, which identifies a reply—not necessarily a successful run. Replace `20` with your own smoke-test issue number and read the matching comment to confirm the outcome.
+
 For a thread-based draft specification, post `@pairwithmeai /spec` in an authorized issue or PR conversation (not an inline review comment). Add optional guidance after `/spec`, including on separate lines. The worker uses the title, description, and a bounded chronological discussion.
 
 Before inference, the worker can read `https://github.com` links in the description, retained comments, and request guidance. It supports same-repository `/blob/<ref>/<path>` file links (including `#L10` and `#L10-L20`), `/issues/<number>`, and `/pull/<number>`. File excerpts cite the actual commit. Linked conversations supply the opening description and recent comments; PRs can also supply changed-file and patch excerpts. External URLs and attachments aren't fetched, and the model cannot fetch links itself. Missing or truncated references do not block the spec.
