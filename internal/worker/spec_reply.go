@@ -50,6 +50,7 @@ func appAuthored(comment github.Comment, appID int64) bool {
 
 func legacyDeliveryID(body string) string {
 	line, _, found := strings.Cut(body, "\n\n")
+	line = strings.TrimSuffix(line, "\n"+askResearchMarker)
 	id, prefix := strings.CutPrefix(line, "<!-- pairwithme-result:")
 	id, suffix := strings.CutSuffix(id, " -->")
 	if found && prefix && suffix && validSpecDeliveryID(id) {
@@ -74,6 +75,20 @@ func isWorkerReply(comment github.Comment, appID int64) bool {
 	}
 	_, _, _, typed := parseSpecReply(comment.Body)
 	return typed || legacyDeliveryID(comment.Body) != "" || strings.HasPrefix(comment.Body, invocation.ImplementReplyMarkerPrefix)
+}
+
+func askResearchSource(comment github.Comment, invocation github.Comment, appID int64) (SpecSource, bool) {
+	if !appAuthored(comment, appID) || comment.ID <= 0 || comment.ID == invocation.ID ||
+		comment.CreatedAt.IsZero() || invocation.CreatedAt.IsZero() ||
+		compareComments(comment, invocation) >= 0 || comment.HTMLURL == "" || legacyDeliveryID(comment.Body) == "" {
+		return SpecSource{}, false
+	}
+	header, body, _ := strings.Cut(comment.Body, "\n\n")
+	body = strings.TrimSpace(body)
+	if !strings.HasSuffix(header, "\n"+askResearchMarker) || body == "" {
+		return SpecSource{}, false
+	}
+	return SpecSource{Author: comment.User.Login, URL: comment.HTMLURL, Text: github.Truncate(body, 2<<10)}, true
 }
 
 func selectSpecBaseline(comments []github.Comment, invocation github.Comment, appID int64) *SpecBaseline {

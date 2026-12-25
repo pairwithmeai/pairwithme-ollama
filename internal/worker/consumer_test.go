@@ -81,9 +81,9 @@ func TestHandle(t *testing.T) {
 			e, data := newTestCommandEvent(t, tc.command, tc.sender)
 			var ask, publish, ack, nack bool
 			c := Consumer{RepositoryID: 3, SenderIDs: []int64{8},
-				Ask: func(_ context.Context, id, question string) (sandbox.Result, error) {
+				Ask: func(_ context.Context, d events.GitHubCommandDetected, question string) (sandbox.Result, error) {
 					ask = true
-					if id != e.ID() || question != "a question" {
+					if d.DeliveryID != e.ID() || d.Repository.ID != 3 || d.Target.Number != 5 || question != "a question" {
 						t.Fatal("wrong task")
 					}
 					if tc.askFails {
@@ -143,7 +143,7 @@ func TestHandleWithGitHubContextAndDeduplication(t *testing.T) {
 			t.Fatal("/ask called the /spec resolver")
 			return nil
 		},
-		Ask: func(_ context.Context, _ string, prompt string) (sandbox.Result, error) {
+		Ask: func(_ context.Context, _ events.GitHubCommandDetected, prompt string) (sandbox.Result, error) {
 			gotPrompt = prompt
 			return sandbox.Result{Outcome: sandbox.OutcomeDone, Summary: "See [the build docs](https://go.dev/doc/)."}, nil
 		},
@@ -163,7 +163,7 @@ func TestHandleWithGitHubContextAndDeduplication(t *testing.T) {
 	gh.comments = append(gh.comments, github.Comment{ID: 11, Body: gh.posted[0]})
 	var askCalled bool
 	ack, nack = false, false
-	c.Ask = func(_ context.Context, _, _ string) (sandbox.Result, error) {
+	c.Ask = func(_ context.Context, _ events.GitHubCommandDetected, _ string) (sandbox.Result, error) {
 		askCalled = true
 		return sandbox.Result{}, nil
 	}
@@ -184,7 +184,7 @@ func TestHandleGitHubPostFailureNacks(t *testing.T) {
 		RepositoryID: 3,
 		SenderIDs:    []int64{8},
 		GitHub:       gh,
-		Ask: func(_ context.Context, _, _ string) (sandbox.Result, error) {
+		Ask: func(_ context.Context, _ events.GitHubCommandDetected, _ string) (sandbox.Result, error) {
 			return sandbox.Result{Outcome: sandbox.OutcomeBlocked, Reason: "requires_decision", Detail: "Which branch?"}, nil
 		},
 	}

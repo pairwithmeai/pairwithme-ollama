@@ -52,7 +52,7 @@ func TestObservedSandboxTraceIncludesTurnsAndModelRequests(t *testing.T) {
 	ctx, agent := events.StartSpan(t.Context(), "sandbox.agent", attribute.String("delivery.id", "d-1"))
 	tracker := &progressTrace{ctx: ctx, maxTurns: 20, stages: map[string]trace.Span{}}
 	chat := Endpoint{BaseURL: server.URL, Model: Model{ID: "model", MaxTokens: 100}}.relayObserved(&replies, 20, tracker.modelContext)
-	result, err := readObservedResult(&wire, reader, chat, func(p Progress) error { tracker.observe(p); return nil })
+	result, err := readObservedResult(&wire, reader, chat, func(p Progress) error { tracker.observe(p); return nil }, nil)
 	tracker.finish()
 	traceResult(agent, result)
 	agent.End()

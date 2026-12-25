@@ -50,7 +50,7 @@ type Consumer struct {
 	SenderIDs    []int64
 	GitHub       GitHubClient
 	Reactions    commentReactor
-	Ask          func(ctx context.Context, id, question string) (sandbox.Result, error)
+	Ask          func(ctx context.Context, d events.GitHubCommandDetected, question string) (sandbox.Result, error)
 	Spec         func(ctx context.Context, id string, input SpecInput) (sandbox.Result, error)
 	ResolveSpec  func(ctx context.Context, input SpecInput) *ReferenceContext
 	Implement    *Implementation
@@ -186,7 +186,7 @@ func (c Consumer) Handle(ctx context.Context, message queue.Message) {
 	if d.Command == events.Spec {
 		result, err = c.Spec(runCtx, d.DeliveryID, specInput)
 	} else {
-		result, err = c.Ask(runCtx, d.DeliveryID, prompt)
+		result, err = c.Ask(runCtx, d, prompt)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "sandbox request will retry", "message_id", message.ID, "error", err)
@@ -231,12 +231,14 @@ func resultMarkerPrefix(deliveryID string) string {
 	return "<!-- pairwithme-result:" + deliveryID + " -->"
 }
 
+const askResearchMarker = "<!-- pairwithme-ask-research -->"
+
 func stripMarkerLine(body string) string {
 	if !strings.HasPrefix(body, "<!-- pairwithme-result:") {
 		return body
 	}
 	if _, rest, ok := strings.Cut(body, "\n"); ok {
-		return rest
+		return strings.TrimPrefix(rest, askResearchMarker+"\n")
 	}
 	return ""
 }
@@ -301,7 +303,11 @@ func formatGitHubReply(deliveryID string, result sandbox.Result) string {
 	if result.Outcome != sandbox.OutcomeDone {
 		body = "    " + strings.ReplaceAll(body, "\n", "\n    ")
 	}
-	return resultMarkerPrefix(deliveryID) + "\n\n" + body
+	header := resultMarkerPrefix(deliveryID)
+	if result.Outcome == sandbox.OutcomeDone && result.RepositoryResearch && body != "" {
+		header += "\n" + askResearchMarker
+	}
+	return header + "\n\n" + body
 }
 
 func replyBody(result sandbox.Result) string {

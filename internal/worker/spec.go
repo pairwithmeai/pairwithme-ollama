@@ -21,6 +21,7 @@ type SpecInput struct {
 	Title          string
 	Description    SpecSource
 	Comments       []SpecSource
+	AskResearch    []SpecSource
 	Truncated      bool
 	Requester      string
 	Request        SpecSource
@@ -51,6 +52,7 @@ func EncodeSpecPrompt(input SpecInput) (string, error) {
 	type evidence struct {
 		Description SpecSource        `json:"description"`
 		Comments    []SpecSource      `json:"comments"`
+		AskResearch []SpecSource      `json:"ask_research,omitempty"`
 		References  *ReferenceContext `json:"references"`
 		Truncated   bool              `json:"thread_truncated"`
 	}
@@ -67,7 +69,7 @@ func EncodeSpecPrompt(input SpecInput) (string, error) {
 		Mode: "initial", Repository: input.Repository, Target: input.Target,
 		Title: input.Title, Requester: input.Requester, Request: input.Request,
 		Evidence: evidence{
-			Description: input.Description, Comments: input.Comments,
+			Description: input.Description, Comments: input.Comments, AskResearch: input.AskResearch,
 			References: input.References, Truncated: input.Truncated,
 		},
 	}
@@ -98,9 +100,22 @@ func buildSpecInput(d events.GitHubCommandDetected, issue github.Issue, comments
 	}
 	input.descriptionClipped = len(issue.Body) > maxThreadBytes/2
 
+	invocationComment := github.Comment{ID: d.Comment.ID, CreatedAt: d.Comment.CreatedAt}
 	if strings.TrimSpace(input.Request.Text) != "" {
-		input.Baseline = selectSpecBaseline(comments, github.Comment{ID: d.Comment.ID, CreatedAt: d.Comment.CreatedAt}, appID)
+		input.Baseline = selectSpecBaseline(comments, invocationComment, appID)
 	}
+
+	// Research is separately attributed and bounded. It cannot become
+	// invocation guidance, ordinary discussion, or a revision baseline.
+	const maxAskResearch = 3
+	ordered := slices.Clone(comments)
+	slices.SortFunc(ordered, compareComments)
+	for i := len(ordered) - 1; i >= 0 && len(input.AskResearch) < maxAskResearch; i-- {
+		if source, ok := askResearchSource(ordered[i], invocationComment, appID); ok {
+			input.AskResearch = append(input.AskResearch, source)
+		}
+	}
+	slices.Reverse(input.AskResearch)
 
 	history := make([]github.Comment, 0, len(comments))
 	for _, comment := range comments {

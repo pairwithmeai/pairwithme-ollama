@@ -58,8 +58,8 @@ func TestCommentReactionLifecycle(t *testing.T) {
 			reactions <- content
 			return errors.New("best-effort reaction failure")
 		}),
-		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
-			_, err := kube.Ask(ctx, sandbox.AgentPod{Image: "agent"}, id, question, sandbox.Endpoint{}, time.Minute, 1)
+		Ask: func(ctx context.Context, d events.GitHubCommandDetected, question string) (sandbox.Result, error) {
+			_, err := kube.Ask(ctx, sandbox.AgentPod{Image: "agent"}, d.DeliveryID, question, sandbox.Endpoint{}, time.Minute, 1)
 			if !errors.Is(err, sandbox.ErrAttach) {
 				t.Fatalf("expected mock attach failure, got %v", err)
 			}
@@ -86,7 +86,7 @@ func TestCommentReactionLifecycle(t *testing.T) {
 	check(github.ReactionRocket)
 
 	gh.comments = []github.Comment{{Body: gh.posted[0]}}
-	c.Ask = func(context.Context, string, string) (sandbox.Result, error) {
+	c.Ask = func(context.Context, events.GitHubCommandDetected, string) (sandbox.Result, error) {
 		t.Fatal("redelivery restarted completed sandbox")
 		return sandbox.Result{}, nil
 	}

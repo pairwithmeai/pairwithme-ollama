@@ -2,7 +2,7 @@
 
 The steady state is one webhook pod and one worker pod. The worker starts a short-lived `gvisor` sandbox pod for each accepted request, then deletes it. There is no warm pool, Firestore, hosted model proxy, or persistent sandbox storage. Ollama and ngrok run on your local machine.
 
-This worker handles `/ask`, `/spec`, and opt-in `/implement` for one configured GitHub repository and a list of allowed user IDs. It fetches issue/PR context via GitHub App authentication, runs inference in gVisor, posts results on GitHub, and optionally publishes completion events to `--result-topic`. `/ask` and `/spec` cannot run shell commands or fetch URLs. `/implement` can edit and test local source in an offline sandbox and publish a draft PR through the worker. `/review`, `/status`, and `/cancel` are not handled. Use a **dedicated input subscription** for this worker during rollout; do not point it at the legacy worker's subscription. The worker acknowledges unsupported and unapproved events without running them.
+This worker handles `/ask`, `/spec`, and opt-in `/implement` for one configured GitHub repository and a list of allowed user IDs. It fetches issue/PR context via GitHub App authentication, runs inference in gVisor, posts results on GitHub, and optionally publishes completion events to `--result-topic`. `/ask` and `/spec` cannot run shell commands or directly fetch URLs. Opt-in `/ask` repository search uses the worker’s GitHub API client. `/implement` can edit and test local source in an offline sandbox and publish a draft PR through the worker. `/review`, `/status`, and `/cancel` are not handled. Use a **dedicated input subscription** for this worker during rollout; do not point it at the legacy worker's subscription. The worker acknowledges unsupported and unapproved events without running them.
 
 ## Build
 
@@ -99,6 +99,21 @@ GKE Autopilot can raise requests to satisfy its minimums or CPU-to-memory ratios
 Create the [shared command key](../../README.md#1-create-namespaces-and-secrets) and configure `commandKeySecretName` on both releases. Upgrade the webhook first. Wait for unsigned deliveries to drain before upgrading the worker. The worker acknowledges and discards messages with missing or invalid authentication. Both services read the key at startup. Keep the key out of the sandbox namespace.
 
 The GitHub installation token is restricted to the configured repository and Issues write permission for the issue and PR conversation endpoints. Custom GitHub REST base URLs require HTTPS. The worker separates thread content from the request.
+
+### Search repository history with /ask
+
+Deploy the updated worker and sandbox image, then opt in:
+
+```yaml
+ask:
+  repositorySearch: true
+```
+
+The CLI equivalent is `--ask.repository-search=true`. Approve at least **Issues: Read** and **Pull requests: Read** for the search token on the App installation; the existing **Issues: Read & Write** grant is still required to post replies.
+
+For example, post `@pairwithmeai /ask Have we previously changed webhook retry behavior? Summarize the relevant issues and PRs and note any decisions worth carrying into the spec.` When useful, Pi searches titles, bodies, and comments in the current repository, excluding the current issue or PR. It gets up to five hits per keyword query, with at most three queries and an eight-second worker deadline per call. GitHub indexing can omit fresh or unindexed content. A search failure doesn't prevent an answer from the current thread.
+
+The worker holds a read-only installation token scoped to the repository. The sandbox remains offline and receives only bounded result excerpts, which /ask can summarize with issue and PR numbers. Those excerpts go to the configured inference endpoint and summaries can appear in the posted reply and optional result topic. A later `/spec` in the same thread can see up to three prior research replies from this App in its recent comment window, as attributed evidence only. `/implement` can use the resulting spec; neither command gets the search tool.
 
 ### Draft or revise an implementation spec
 
