@@ -299,6 +299,7 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		GitHubAppID:  o.GitHub.AppID,
 		SenderIDs:    senderIDs,
 		GitHub:       gh,
+		Reactions:    gh,
 		Ask: func(ctx context.Context, id, question string) (sandbox.Result, error) {
 			return metrics.sandbox(func() (sandbox.Result, error) {
 				return client.Ask(ctx, o.sandboxPod(o.Sandbox.Image), id, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns)

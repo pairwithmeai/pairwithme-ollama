@@ -2,6 +2,8 @@
 
 A self-hosted solution for exposing local or private [Ollama](https://ollama.com/) models through GitHub Issues and Pull Requests. Mention `@pairwithmeai /ask <question>` (or `@pairwithmeai <question>`) in an authorized repository, and the service reads the issue thread, runs isolated model inference inside an ephemeral gVisor Kubernetes pod, and posts the answer back as a GitHub comment.
 
+The worker updates its reaction on the command comment: 👀 when accepted, 👍 when the sandbox starts, and 🚀 after the final reply is posted. The rocket stays on the comment. Reaction updates are best effort and leave other users’ reactions alone.
+
 ## Architecture
 
 ```

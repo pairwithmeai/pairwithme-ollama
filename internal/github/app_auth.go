@@ -21,14 +21,15 @@ import (
 // appTokens mints and caches GitHub App installation tokens. Tokens stay in
 // memory. A failed refresh keeps an unexpired token. Drop forgets one installation.
 type appTokens struct {
-	appID          int64
-	repositoryID   int64 // immutable per token cache
-	readPermission string
-	publication    bool // scoped to Contents write and Pull requests write
-	key            *rsa.PrivateKey
-	http           *http.Client
-	base           string
-	now            func() time.Time
+	appID           int64
+	repositoryID    int64 // immutable per token cache
+	readPermission  string
+	publication     bool // scoped to Contents write and Pull requests write
+	reviewReactions bool // scoped to Pull requests write
+	key             *rsa.PrivateKey
+	http            *http.Client
+	base            string
+	now             func() time.Time
 
 	mu       sync.Mutex
 	cache    map[int64]cachedInstallationToken
@@ -147,6 +148,8 @@ func (a *appTokens) mint(ctx context.Context, installationID int64) (string, tim
 	permissions := map[string]string{"issues": "write"}
 	if a.publication {
 		permissions = map[string]string{"contents": "write", "pull_requests": "write"}
+	} else if a.reviewReactions {
+		permissions = map[string]string{"pull_requests": "write"}
 	} else if a.readPermission != "" {
 		permissions = map[string]string{a.readPermission: "read"}
 	}
