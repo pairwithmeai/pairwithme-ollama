@@ -164,6 +164,21 @@ The worker can publish added, modified, and deleted regular files, but not workf
 
 Publication uses a deterministic branch without force updates. Before creating the branch, the worker saves an App-authored checkpoint in its progress comment. Redelivery can use checkpoints in the latest 150 comments to recover the same draft, even if it was closed. If the checkpoint is no longer visible or the branch or draft doesn't match it, the worker refuses to overwrite or replace it. This is not an exactly-once guarantee for progress comments or optional `ai.pairwithme.sandbox.implement.completed.v1` events. Set `implement.enabled: false` to stop accepting new work.
 
+#### Repository skills
+
+Commit a `SKILL.md` under `.pairwithmeai/skills/<skill_name>/` on the repository's default branch. For example, `.pairwithmeai/skills/test-checklist/SKILL.md` could contain:
+
+```markdown
+---
+name: test-checklist
+description: Use when changing Go code to choose and report targeted tests.
+---
+
+Run the tests for the packages you changed. Report the exact commands and their outcomes.
+```
+
+Pi advertises skill names and descriptions from the pinned base checkout at startup, then reads the full instructions when relevant. To request a skill by name, post a new issue comment such as `@pairwithmeai /implement Use the test-checklist skill.` A skill may refer to supporting files relative to its directory. Skills do not grant additional tools or network access; review them like other repository instructions. Pi's normal project discovery remains disabled. `/ask` and `/spec` do not receive a repository checkout and do not load repository skills.
+
 #### Dev smoke test
 
 1. Use a disposable issue in an authorized test repo and a dedicated command route; make sure the legacy worker will not handle the same command. Verify the App permissions, the pinned images, and sandbox egress denial.

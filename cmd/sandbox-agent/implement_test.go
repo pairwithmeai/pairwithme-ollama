@@ -28,6 +28,8 @@ func TestImplementationAgentExportsWorkingTree(t *testing.T) {
 	// stand-in for Pi RPC. The script only manipulates disposable test files.
 	script := `#!/bin/sh
 set -eu
+while [ "$#" -gt 0 ] && [ "$1" != '--skill' ]; do shift; done
+[ "$#" -eq 2 ] && [ "$2" = './.pairwithmeai/skills/example/SKILL.md' ] && [ -f "$2" ] || exit 1
 read -r prompt
 printf '{"type":"turn_start"}\n'
 printf 'updated\n' > tracked
@@ -44,11 +46,17 @@ printf '{"type":"turn_end","message":{"role":"assistant","stopReason":"toolUse",
 	var archive, input bytes.Buffer
 	gz := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gz)
-	for _, path := range []string{"tracked", "removed"} {
-		if err := tw.WriteHeader(&tar.Header{Name: path, Mode: 0o644, Size: 4}); err != nil {
+	for path, content := range map[string]string{
+		"tracked":                               "old\n",
+		"removed":                               "old\n",
+		".pairwithmeai/skills/example/SKILL.md": "---\nname: example\ndescription: Use for this test.\n---\n",
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: path, Mode: 0o644, Size: int64(len(content))}); err != nil {
 			t.Fatal(err)
 		}
-		_, _ = tw.Write([]byte("old\n"))
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
