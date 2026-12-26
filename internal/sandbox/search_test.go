@@ -88,7 +88,7 @@ func TestRepositoryBrowseWorkerTraceIsSanitized(t *testing.T) {
 	var found bool
 	handler := repositorySearchRelay(ctx, &replies, RepositoryTools{Browse: func(_ context.Context, req RepositorySearchRequest) RepositorySearchReply {
 		if req.Browse.Action == "list" {
-			return RepositorySearchReply{Snapshot: &repository.Snapshot{Text: private}}
+			return RepositorySearchReply{Snapshot: &repository.Snapshot{Path: private, Outcome: repository.PathNotFound}}
 		}
 		return RepositorySearchReply{
 			Error:            "unavailable " + private,
@@ -111,7 +111,7 @@ func TestRepositoryBrowseWorkerTraceIsSanitized(t *testing.T) {
 	}
 	want := []map[string]any{
 		{"pairwithme.repository_browse.action": "read", "pairwithme.repository_browse.failure_reason": "github_http_error", "pairwithme.github.http_status": int64(403), "pairwithme.tool.error": true},
-		{"pairwithme.repository_browse.action": "list"},
+		{"pairwithme.repository_browse.action": "list", "pairwithme.repository_browse.outcome": repository.PathNotFound},
 		{"pairwithme.repository_browse.failure_reason": "invalid_request", "pairwithme.tool.error": true},
 	}
 	for i, span := range spans {

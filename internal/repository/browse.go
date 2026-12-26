@@ -64,9 +64,20 @@ type Commit struct {
 	Message string `json:"message"`
 }
 
+// Navigation outcomes describe only the requested path, not the answer to the question.
+const (
+	PathNotFound  = "path_not_found"
+	NotADirectory = "not_a_directory"
+	NotAFile      = "not_a_file"
+)
+
 // Snapshot identifies the revision behind each piece of evidence. Partial
 // indicates evidence was omitted, including when no further page can be read.
 type Snapshot struct {
+	// On a navigation miss, Entries lists the nearest confirmed Directory
+	// (the empty string denotes the root), not the requested Path.
+	Outcome   string   `json:"outcome,omitempty"`
+	Directory *string  `json:"directory,omitempty"`
 	Action    string   `json:"action"`
 	Path      string   `json:"path,omitempty"`
 	Revision  string   `json:"revision"`

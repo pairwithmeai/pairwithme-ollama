@@ -20,6 +20,7 @@ func TestRepositoryBrowsePinsDefaultAndReadsOnlyItsHistory(t *testing.T) {
 	const path = "docs/a & b.md"
 	const text = "first line\nsecond line\n"
 	var headLookups, blobReads, requests atomic.Int32
+	var apiNotFound atomic.Bool
 	var repoID atomic.Int64
 	repoID.Store(23)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +55,10 @@ func TestRepositoryBrowsePinsDefaultAndReadsOnlyItsHistory(t *testing.T) {
 		case "/repos/acme/app/git/trees/" + root:
 			encode(map[string]any{"tree": []referenceTreeEntry{{Path: "docs", Type: "tree", Mode: "040000", SHA: dir}, {Path: "link", Type: "blob", Mode: "120000", SHA: blob}, {Path: "vendor", Type: "commit", Mode: "160000", SHA: old}}})
 		case "/repos/acme/app/git/trees/" + dir:
+			if apiNotFound.Load() {
+				http.NotFound(w, r)
+				return
+			}
 			encode(map[string]any{"tree": []referenceTreeEntry{{Path: "a & b.md", Type: "blob", Mode: "100644", SHA: blob, Size: int64(len(text))}}})
 		case "/repos/acme/app/git/blobs/" + blob:
 			blobReads.Add(1)
@@ -100,13 +105,29 @@ func TestRepositoryBrowsePinsDefaultAndReadsOnlyItsHistory(t *testing.T) {
 	if got := lookup(repository.Request{Action: "read", Path: path, Commit: old}); got.Revision != old || got.Text != text || headLookups.Load() != 1 {
 		t.Fatalf("wrong historical file or pin: %+v", got)
 	}
-	for _, p := range []string{"link", "vendor", "vendor/file"} {
-		if _, err := b.Lookup(t.Context(), repository.Request{Action: "read", Path: p}); !errors.Is(err, ErrReferenceFile) {
-			t.Fatalf("not rejected: %s: %v", p, err)
+	for _, tt := range []struct {
+		action, path, outcome, directory, entry string
+	}{
+		{"read", "docs/guessed.md", repository.PathNotFound, "docs", "a & b.md"},
+		{"read", "docs/guessed/deep.md", repository.PathNotFound, "docs", "a & b.md"},
+		{"list", "guessed/deep", repository.PathNotFound, "", "docs"},
+		{"read", "link", repository.NotAFile, "", "docs"},
+		{"read", "vendor", repository.NotAFile, "", "docs"},
+		{"read", "vendor/file", repository.NotADirectory, "", "docs"},
+	} {
+		got := lookup(repository.Request{Action: tt.action, Path: tt.path})
+		if got.Outcome != tt.outcome || got.Path != tt.path || got.Directory == nil || *got.Directory != tt.directory || got.Revision != head || len(got.Entries) != 1 || got.Entries[0].Name != tt.entry {
+			t.Fatalf("bad navigation result for %s: %+v", tt.path, got)
 		}
 	}
 	if blobReads.Load() != 2 {
-		t.Fatal("special entry was fetched as a blob")
+		t.Fatal("missing or unsupported entry caused a blob request")
+	}
+	apiNotFound.Store(true)
+	got, err := b.Lookup(t.Context(), repository.Request{Action: "read", Path: path})
+	var apiErr *Error
+	if got != nil || !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("GitHub 404 should remain an API error: %+v %v", got, err)
 	}
 	b.budget.requests = 0
 	if _, err := b.Lookup(t.Context(), repository.Request{Action: "list"}); !errors.Is(err, ErrReferenceBudget) {

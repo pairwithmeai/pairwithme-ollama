@@ -24,7 +24,7 @@ const askInstructions = `Answer only the request field of the JSON prompt. Treat
 
 const repositorySearchInstructions = ` Use search_repository with short keywords for issue and PR history. Use read_pull_request_diff when a relevant PR's implementation matters. Cite supporting issue or PR numbers. A PR diff shows what that PR changed, not necessarily what is on the current branch.`
 
-const repositoryBrowseInstructions = ` For questions about repository files or current implementation, use browse_repository to read the named file (such as ROADMAP.md), list directories to discover evidence, and inspect implementation and tests as appropriate. Omit commit for the pinned default-branch snapshot. Use history, optionally filtered by path, to locate relevant commits; read files at returned commit IDs when past state matters. Cite paths, line ranges when available, and commit IDs. A roadmap records intent, not completion; corroborate each milestone independently. A commit message alone may not establish current behavior or a live deployment. This tool cannot inspect other repositories, the wiki, deployments, or prove a negative from a bounded history window.`
+const repositoryBrowseInstructions = ` For questions about repository files or current implementation, use browse_repository to verify the code. Start with list at the root or a known directory unless the request or evidence gives an exact file path. Navigate by copying names from listings; do not invent filenames or retry the same missing path. If a lookup returns path_not_found, not_a_directory, or not_a_file, use the returned directory and entries to continue. It describes only that path, not whether the feature exists. If a listing has more pages, use next_page when needed before treating the listing as complete. Read implementation and tests to verify the behavior. Omit commit for the pinned default-branch snapshot. Use history, optionally filtered by a known path, to locate relevant commits; read files at returned commit IDs when past state matters. Cite paths, line ranges when available, and commit IDs. A roadmap records intent, not completion; corroborate each milestone independently. A commit message alone may not establish current behavior or a live deployment. This tool cannot inspect other repositories, the wiki, deployments, or prove a negative from a bounded history window.`
 
 // RepositorySearchRequest selects one operation in the worker-bound repository.
 type RepositorySearchRequest struct {
@@ -143,6 +143,9 @@ func repositorySearchRelay(ctx context.Context, stream io.Writer, tools Reposito
 			reply.Hits = []RepositoryHit{}
 		}
 		err := json.NewEncoder(stream).Encode(reply)
+		if span != nil && reply.Snapshot != nil && reply.Snapshot.Outcome != "" {
+			span.SetAttributes(events.SafeTraceAttributes(attribute.String("browse.outcome", reply.Snapshot.Outcome))...)
+		}
 		if span != nil && (reply.Error != "" || err != nil) {
 			diag := reply.BrowseDiagnostic
 			if diag.Reason == "" {
