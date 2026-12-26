@@ -26,7 +26,7 @@ func TestWorkerFlags(t *testing.T) {
 	if code := Run(ctx, args, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("canceled command exit code %d: %s", code, &stderr)
 	}
-	if code := Run(ctx, append(args, "--ask.repository-search=true"), &stdout, &stderr); code != 0 {
+	if code := Run(ctx, append(args, "--ask.repository-search=true", "--ask.repository-browse=true"), &stdout, &stderr); code != 0 {
 		t.Fatalf("valid ask search setting: exit code %d: %s", code, &stderr)
 	}
 	if code := Run(ctx, append(args, "--spec.reference-timeout=20s", "--spec.reference-allowlist=other/repo=42,other/project=43"), &stdout, &stderr); code != 0 {

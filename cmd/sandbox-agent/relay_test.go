@@ -29,7 +29,7 @@ func TestShellSeesOnlyLocalModel(t *testing.T) {
 }
 
 func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
-	in := strings.NewReader("{\"hits\":[{\"number\":12}]}\n{\"diff\":{\"number\":12,\"files\":[{\"filename\":\"reactions.go\",\"patch\":\"+react(ReactionRocket)\"}]}}\n{\"data\":\"chunk\"}\n{\"done\":true}\n")
+	in := strings.NewReader("{\"hits\":[{\"number\":12}]}\n{\"diff\":{\"number\":12,\"files\":[{\"filename\":\"reactions.go\",\"patch\":\"+react(ReactionRocket)\"}]}}\n{\"snapshot\":{\"action\":\"read\",\"text\":\"Roadmap evidence\"}}\n{\"data\":\"chunk\"}\n{\"done\":true}\n")
 	queries := make(chan sandbox.RepositorySearchRequest, 3)
 	base, closeRelay, err := startRelay(in, func([]byte) {}, func(req sandbox.RepositorySearchRequest) { queries <- req })
 	if err != nil {
@@ -44,6 +44,8 @@ func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
 		{"/repository-search", `{"query":"retry limits","pull_request":12}`, "invalid repository lookup", 400},
 		{"/repository-search", `{"query":"retry limits"}`, `"number":12`, 200},
 		{"/repository-search", `{"pull_request":12}`, `+react(ReactionRocket)`, 200},
+		{"/repository-search", `{"browse":{"action":"write","path":"ROADMAP.md"}}`, "invalid repository lookup", 400},
+		{"/repository-search", `{"browse":{"action":"read","path":"ROADMAP.md"}}`, "Roadmap evidence", 200},
 		{"/chat/completions", `{}`, "data: chunk\n\ndata: [DONE]", 200},
 	} {
 		resp, err := http.Post(base+test.path, "application/json", strings.NewReader(test.request))
@@ -56,8 +58,11 @@ func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
 			t.Fatalf("%s: status %d, body %q, err %v", test.path, resp.StatusCode, body, err)
 		}
 	}
-	if len(queries) != 2 || (<-queries).Query != "retry limits" || (<-queries).PullRequest != 12 {
+	if len(queries) != 3 || (<-queries).Query != "retry limits" || (<-queries).PullRequest != 12 {
 		t.Fatal("unexpected relayed queries")
+	}
+	if req := <-queries; req.Browse == nil || req.Browse.Path != "ROADMAP.md" {
+		t.Fatal("browse request not relayed")
 	}
 }
 

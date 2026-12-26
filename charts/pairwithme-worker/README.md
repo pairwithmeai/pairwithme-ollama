@@ -117,6 +117,23 @@ For questions such as `@pairwithmeai /ask How did we implement reactions in this
 
 The worker holds read-only installation tokens scoped to the repository. The sandbox remains offline and receives only bounded search and patch excerpts, which /ask can summarize with issue and PR numbers. Those excerpts go to the configured inference endpoint and summaries can appear in the posted reply and optional result topic. A later `/spec` in the same thread can see up to three prior research replies from this App in its recent comment window, as attributed evidence only. `/implement` can use the resulting spec; neither command gets the search tool.
 
+### Browse repository files and commits with /ask
+
+Deploy the updated worker and sandbox image, approve **Contents: Read** on the GitHub App installation, and opt in:
+
+```yaml
+ask:
+  repositoryBrowse: true
+```
+
+The CLI equivalent is `--ask.repository-browse=true`. This is independent of `ask.repositorySearch`. The `browse_repository` tool can list directories via the Git Trees API, read regular text files via the Git Blobs API, and page through commit history (optionally filtered by a repository-relative path). Its first lookup pins the default branch for the run. It can also read earlier snapshots at commit IDs returned by its own history lookups. History is bounded and path filtering does not follow renames.
+
+The worker binds the tool to the repository that received the request and keeps the repository-scoped, read-only token outside the sandbox. No checkout, shell, uploads, write tools, wiki, external repositories, symlink or submodule traversal are available through it. File and commit excerpts go to the configured inference endpoint. This tool does not enable `/spec` or `/implement` behavior.
+
+Each run gets up to eight browse calls, with an eight-second deadline per call and a shared budget of 64 GitHub requests and 12 MiB of API responses (2 MiB per response). A list page covers up to 50 directory entries, a history page up to 10 commits, and both stop after page 10. A read covers up to 120 lines and 12 KiB at a time from a regular text blob no larger than 256 KiB. Results flag partial evidence and give a next page or line when available. Trace Explorer records the tool name as `browse_repository` on `sandbox.tool` spans, without paths or file content.
+
+Try `@pairwithmeai /ask Read ROADMAP.md and check the default branch for evidence that each milestone has landed. Cite the paths or commits you checked and tell me what you could not verify.` If the evidence isn't sufficient, `/ask` should say so and summarize what it actually checked rather than treat missing results as proof a milestone is incomplete.
+
 ### Draft or revise an implementation spec
 
 On an authorized issue or PR conversation (not an inline review), post `@pairwithmeai /spec` for a fresh draft. Add optional prose after `/spec`, on the same line or across several lines. The worker supplies the title, description, recent discussion in chronological order, and supported references. It passes your guidance separately. The command drafts a plan; it does not edit files, run shell commands, or open a PR.

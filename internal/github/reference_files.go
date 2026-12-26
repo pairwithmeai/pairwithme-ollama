@@ -91,10 +91,17 @@ func (r *ReferenceReader) FileRef(ctx context.Context, parts []string) (string, 
 	return "", nil, ErrReferenceFile
 }
 
-// TextFile walks non-recursive Git trees at a pinned commit. Reading a blob
-// directly prevents the Contents API from dereferencing symlinks or submodules.
-func (r *ReferenceReader) TextFile(ctx context.Context, commit string, path []string) (string, error) {
-	if !commitID.MatchString(commit) || len(path) == 0 || r.crossRepo {
+type referenceTreeEntry struct {
+	Path, Type, Mode, SHA string
+	Size                  int64
+}
+
+func (e referenceTreeEntry) regular() bool {
+	return e.Type == "blob" && (e.Mode == "100644" || e.Mode == "100755")
+}
+
+func (r *ReferenceReader) commitTree(ctx context.Context, commit string) (string, error) {
+	if !commitID.MatchString(commit) || r.crossRepo {
 		return "", ErrReferenceFile
 	}
 	var revision struct {
@@ -107,40 +114,60 @@ func (r *ReferenceReader) TextFile(ctx context.Context, commit string, path []st
 	if !strings.EqualFold(revision.SHA, commit) || !commitID.MatchString(revision.Tree.SHA) {
 		return "", ErrReferenceFile
 	}
-	treeSHA := revision.Tree.SHA
-	for i, name := range path {
+	return revision.Tree.SHA, nil
+}
+
+func (r *ReferenceReader) treeAt(ctx context.Context, commit string, dirs []string) ([]referenceTreeEntry, error) {
+	sha, err := r.commitTree(ctx, commit)
+	if err != nil {
+		return nil, err
+	}
+	for depth := 0; ; depth++ {
 		var tree struct {
 			Truncated bool
-			Tree      []struct {
-				Path, Type, Mode, SHA string
-				Size                  int64
-			}
+			Tree      []referenceTreeEntry
 		}
-		if err := r.get(ctx, "contents", "/git/trees/"+treeSHA, &tree); err != nil {
-			return "", err
+		if err := r.get(ctx, "contents", "/git/trees/"+sha, &tree); err != nil {
+			return nil, err
 		}
 		if tree.Truncated {
-			return "", ErrReferenceSize
+			return nil, ErrReferenceSize
 		}
-		found := false
-		for _, entry := range tree.Tree {
-			if entry.Path != name || !commitID.MatchString(entry.SHA) {
-				continue
-			}
-			if i < len(path)-1 && entry.Type == "tree" {
-				treeSHA, found = entry.SHA, true
+		if tree.Tree == nil {
+			return nil, ErrReferenceFile
+		}
+		if depth == len(dirs) {
+			return tree.Tree, nil
+		}
+		sha = ""
+		for _, e := range tree.Tree {
+			if e.Path == dirs[depth] && e.Type == "tree" && commitID.MatchString(e.SHA) {
+				sha = e.SHA
 				break
 			}
-			if i == len(path)-1 && entry.Type == "blob" && (entry.Mode == "100644" || entry.Mode == "100755") {
-				if entry.Size > maxBlobBytes {
-					return "", ErrReferenceSize
-				}
-				return r.textBlob(ctx, entry.SHA)
-			}
-			break
 		}
-		if !found {
-			return "", ErrReferenceFile
+		if sha == "" {
+			return nil, ErrReferenceFile
+		}
+	}
+}
+
+// TextFile walks non-recursive Git trees at a pinned commit. Reading a blob
+// directly prevents the Contents API from dereferencing symlinks or submodules.
+func (r *ReferenceReader) TextFile(ctx context.Context, commit string, path []string) (string, error) {
+	if len(path) == 0 {
+		return "", ErrReferenceFile
+	}
+	entries, err := r.treeAt(ctx, commit, path[:len(path)-1])
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if e.Path == path[len(path)-1] && e.regular() && commitID.MatchString(e.SHA) {
+			if e.Size > maxBlobBytes {
+				return "", ErrReferenceSize
+			}
+			return r.textBlob(ctx, e.SHA)
 		}
 	}
 	return "", ErrReferenceFile

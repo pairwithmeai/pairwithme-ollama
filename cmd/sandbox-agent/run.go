@@ -43,6 +43,7 @@ type Config struct {
 	SendRepositorySearch func(sandbox.RepositorySearchRequest)
 	ToolLog              func(message, activity string) // tool starts only; ordinary diagnostics do not count
 	Progress             func(sandbox.Progress)
+	finishNudge          string // optional task-specific RPC reminder
 }
 
 func (c *Config) defaults() {
@@ -130,7 +131,7 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 		return fail("context: %v", err)
 	}
 	var search func(sandbox.RepositorySearchRequest)
-	if slices.Contains(task.Tools, sandbox.RepositorySearchTool) {
+	if slices.Contains(task.Tools, sandbox.RepositorySearchTool) || slices.Contains(task.Tools, sandbox.RepositoryBrowseTool) {
 		search = cfg.SendRepositorySearch
 	}
 	baseURL, closeRelay, err := startRelay(in, cfg.SendChat, search)
@@ -139,8 +140,15 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	}
 	defer closeRelay()
 	if search != nil {
+		cfg.finishNudge = "You stopped without ending the run. Call done with the answer supported by the evidence. If it is insufficient, say so and summarize what you actually checked and what remains unverified."
 		searchURL := strings.TrimSuffix(baseURL, "/v1") + sandbox.RepositorySearchPath
 		cfg.ExtraEnv = append(append([]string(nil), cfg.ExtraEnv...), "PAIRWITHME_REPOSITORY_SEARCH_URL="+searchURL)
+		if slices.Contains(task.Tools, sandbox.RepositorySearchTool) {
+			cfg.ExtraEnv = append(cfg.ExtraEnv, "PAIRWITHME_REPOSITORY_ISSUE_SEARCH=1")
+		}
+		if slices.Contains(task.Tools, sandbox.RepositoryBrowseTool) {
+			cfg.ExtraEnv = append(cfg.ExtraEnv, "PAIRWITHME_REPOSITORY_BROWSE=1")
+		}
 		if slices.Contains(task.Tools, sandbox.RepositoryPullDiffTool) {
 			cfg.ExtraEnv = append(cfg.ExtraEnv, "PAIRWITHME_REPOSITORY_PR_DIFF=1")
 		}
@@ -271,7 +279,7 @@ func preparePi(cfg Config, t sandbox.Task, baseURL string) ([]string, error) {
 	args = append(args, "--tools", strings.Join(dedupeStrings(tools), ","), "--append-system-prompt", instructions)
 	args = append(args, ext...)
 	args = append(args, "--offline", "--no-approve", "--no-mcp", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files")
-	// Only implementation tasks have a repository snapshot and a read tool.
+	// Only implementation tasks have a checked-out snapshot and local file tools.
 	// Explicit --skill paths are honored even with --no-skills.
 	if t.Export {
 		skills, err := repositorySkillPaths(cfg.repoDir())
@@ -457,7 +465,11 @@ func runPi(ctx context.Context, cfg Config, p *procs, args []string, runID, prom
 					cfg.Progress(sandbox.Progress{Phase: "harness_nudge", Attempt: nudges})
 				}
 				log("pi stopped without done or blocked; asking it to finish")
-				if err := send(fmt.Sprintf("prompt-%d", nudges), "You stopped without ending the run. Call the done tool with your result, or the blocked tool if you cannot continue."); err != nil {
+				nudge := cfg.finishNudge
+				if nudge == "" {
+					nudge = "You stopped without ending the run. Call the done tool with your result, or the blocked tool if you cannot continue."
+				}
+				if err := send(fmt.Sprintf("prompt-%d", nudges), nudge); err != nil {
 					return stats, err
 				}
 			}
