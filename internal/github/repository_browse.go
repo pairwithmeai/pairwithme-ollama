@@ -69,36 +69,43 @@ func (b *RepositoryBrowser) Lookup(ctx context.Context, req repository.Request) 
 		parts = strings.Split(req.Path, "/")
 	}
 	switch req.Action {
-	case "list":
-		entries, err := b.reader.treeAt(ctx, sha, parts)
+	case "list", "read":
+		dirs := parts
+		if req.Action == "read" {
+			dirs = parts[:len(parts)-1]
+		}
+		entries, depth, err := b.reader.walkTree(ctx, sha, dirs)
 		if err != nil {
 			return nil, err
 		}
-		const size = 50
-		start := min((page-1)*size, len(entries))
-		end := min(start+size, len(entries))
-		for _, e := range entries[start:end] {
-			if !validPathPart(e.Path) || len(e.Path)+len(req.Path)+1 > 512 {
-				out.Partial = true
-				continue
+		if depth < len(dirs) {
+			out.Outcome = repository.PathNotFound
+			if _, ok := findTreeEntry(entries, dirs[depth]); ok {
+				out.Outcome = repository.NotADirectory
 			}
+		} else if req.Action == "read" {
+			entry, ok := findTreeEntry(entries, parts[len(parts)-1])
 			switch {
-			case e.Type == "tree":
-				out.Entries = append(out.Entries, repository.Entry{Name: e.Path, Kind: "directory"})
-			case e.regular():
-				out.Entries = append(out.Entries, repository.Entry{Name: e.Path, Kind: "file"})
+			case !ok:
+				out.Outcome = repository.PathNotFound
+			case !entry.regular():
+				out.Outcome = repository.NotAFile
 			default:
-				out.Partial = true // No symlinks, submodules or other special entries.
+				text, err := b.reader.readTreeFile(ctx, entry)
+				if err != nil {
+					return nil, err
+				}
+				out.StartLine = max(1, req.StartLine)
+				out.Text, out.NextLine, out.Partial = browseExcerpt(text, out.StartLine)
+				return out, nil
 			}
 		}
-		browseMorePages(out, page, end < len(entries))
-	case "read":
-		text, err := b.reader.TextFile(ctx, sha, parts)
-		if err != nil {
-			return nil, err
+		directory := strings.Join(dirs[:depth], "/")
+		if out.Outcome != "" {
+			out.Directory = &directory
+			page = 1 // Page numbers for a missing path don't apply to its parent.
 		}
-		out.StartLine = max(1, req.StartLine)
-		out.Text, out.NextLine, out.Partial = browseExcerpt(text, out.StartLine)
+		browseList(out, directory, entries, page)
 	case "history":
 		const size = 10
 		q := url.Values{"sha": {sha}, "page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(size)}}
@@ -123,6 +130,27 @@ func (b *RepositoryBrowser) Lookup(ctx context.Context, req repository.Request) 
 		browseMorePages(out, page, len(commits) >= size)
 	}
 	return out, nil
+}
+
+func browseList(out *repository.Snapshot, directory string, entries []referenceTreeEntry, page int) {
+	const size = 50
+	start := min((page-1)*size, len(entries))
+	end := min(start+size, len(entries))
+	for _, e := range entries[start:end] {
+		if !validPathPart(e.Path) || len(e.Path)+len(directory)+1 > 512 {
+			out.Partial = true
+			continue
+		}
+		switch {
+		case e.Type == "tree":
+			out.Entries = append(out.Entries, repository.Entry{Name: e.Path, Kind: "directory"})
+		case e.regular():
+			out.Entries = append(out.Entries, repository.Entry{Name: e.Path, Kind: "file"})
+		default:
+			out.Partial = true // No symlinks, submodules or other special entries.
+		}
+	}
+	browseMorePages(out, page, end < len(entries))
 }
 
 func browseMorePages(out *repository.Snapshot, page int, more bool) {

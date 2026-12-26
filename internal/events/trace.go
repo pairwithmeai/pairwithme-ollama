@@ -78,6 +78,7 @@ const (
 	kindBool
 	kindRefusalReason
 	kindBrowseAction
+	kindBrowseOutcome
 	kindBrowseFailure
 	kindHTTPStatus
 )
@@ -125,6 +126,7 @@ var traceAttributes = map[string]struct {
 	"tool.summary":      {"pairwithme.tool.summary", kindText},
 	"tool.error":        {"pairwithme.tool.error", kindBool},
 	"browse.action":     {"pairwithme.repository_browse.action", kindBrowseAction},
+	"browse.outcome":    {"pairwithme.repository_browse.outcome", kindBrowseOutcome},
 	"browse.failure":    {"pairwithme.repository_browse.failure_reason", kindBrowseFailure},
 	"github.status":     {"pairwithme.github.http_status", kindHTTPStatus},
 	"tokens.input":      {"pairwithme.tokens.input", kindCount},
@@ -151,6 +153,11 @@ func safeValue(kind attrKind, v attribute.Value) bool {
 		}
 	case kindBrowseAction:
 		return v.Type() == attribute.STRING && (v.AsString() == "list" || v.AsString() == "read" || v.AsString() == "history")
+	case kindBrowseOutcome:
+		switch v.AsString() {
+		case "path_not_found", "not_a_directory", "not_a_file":
+			return v.Type() == attribute.STRING
+		}
 	case kindBrowseFailure:
 		switch v.AsString() {
 		case "disabled", "lookup_limit", "invalid_request", "repository_denied", "unknown_commit",

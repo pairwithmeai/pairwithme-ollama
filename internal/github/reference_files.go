@@ -117,10 +117,12 @@ func (r *ReferenceReader) commitTree(ctx context.Context, commit string) (string
 	return revision.Tree.SHA, nil
 }
 
-func (r *ReferenceReader) treeAt(ctx context.Context, commit string, dirs []string) ([]referenceTreeEntry, error) {
+// walkTree returns the nearest confirmed directory and the number of path
+// components resolved. A missing directory is not a failed GitHub request.
+func (r *ReferenceReader) walkTree(ctx context.Context, commit string, dirs []string) ([]referenceTreeEntry, int, error) {
 	sha, err := r.commitTree(ctx, commit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for depth := 0; ; depth++ {
 		var tree struct {
@@ -128,26 +130,29 @@ func (r *ReferenceReader) treeAt(ctx context.Context, commit string, dirs []stri
 			Tree      []referenceTreeEntry
 		}
 		if err := r.get(ctx, "contents", "/git/trees/"+sha, &tree); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if tree.Truncated {
-			return nil, ErrReferenceSize
+			return nil, 0, ErrReferenceSize
 		}
 		if tree.Tree == nil {
-			return nil, ErrReferenceFile
+			return nil, 0, ErrReferenceFile
 		}
 		if depth == len(dirs) {
-			return tree.Tree, nil
+			return tree.Tree, depth, nil
 		}
 		sha = ""
 		for _, e := range tree.Tree {
-			if e.Path == dirs[depth] && e.Type == "tree" && commitID.MatchString(e.SHA) {
+			if e.Path == dirs[depth] && e.Type == "tree" {
+				if !commitID.MatchString(e.SHA) {
+					return nil, 0, ErrReferenceFile
+				}
 				sha = e.SHA
 				break
 			}
 		}
 		if sha == "" {
-			return nil, ErrReferenceFile
+			return tree.Tree, depth, nil
 		}
 	}
 }
@@ -158,19 +163,34 @@ func (r *ReferenceReader) TextFile(ctx context.Context, commit string, path []st
 	if len(path) == 0 {
 		return "", ErrReferenceFile
 	}
-	entries, err := r.treeAt(ctx, commit, path[:len(path)-1])
+	dirs := path[:len(path)-1]
+	entries, depth, err := r.walkTree(ctx, commit, dirs)
 	if err != nil {
 		return "", err
 	}
-	for _, e := range entries {
-		if e.Path == path[len(path)-1] && e.regular() && commitID.MatchString(e.SHA) {
-			if e.Size > maxBlobBytes {
-				return "", ErrReferenceSize
-			}
-			return r.textBlob(ctx, e.SHA)
-		}
+	if entry, ok := findTreeEntry(entries, path[len(path)-1]); depth == len(dirs) && ok {
+		return r.readTreeFile(ctx, entry)
 	}
 	return "", ErrReferenceFile
+}
+
+func findTreeEntry(entries []referenceTreeEntry, name string) (referenceTreeEntry, bool) {
+	for _, e := range entries {
+		if e.Path == name {
+			return e, true
+		}
+	}
+	return referenceTreeEntry{}, false
+}
+
+func (r *ReferenceReader) readTreeFile(ctx context.Context, e referenceTreeEntry) (string, error) {
+	if !e.regular() || !commitID.MatchString(e.SHA) {
+		return "", ErrReferenceFile
+	}
+	if e.Size > maxBlobBytes {
+		return "", ErrReferenceSize
+	}
+	return r.textBlob(ctx, e.SHA)
 }
 
 func (r *ReferenceReader) textBlob(ctx context.Context, sha string) (string, error) {
