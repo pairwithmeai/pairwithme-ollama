@@ -131,6 +131,10 @@ func (c *Client) ImplementationTree(ctx context.Context, inst int64, repo, sha s
 	if err != nil {
 		return nil, err
 	}
+	return c.implementationTree(ctx, inst, p, sha)
+}
+
+func (c *Client) implementationTree(ctx context.Context, inst int64, p, sha string) ([]TreeFile, error) {
 	var out struct {
 		SHA       string
 		Tree      []TreeFile
@@ -153,6 +157,10 @@ func (c *Client) ImplementationArchive(ctx context.Context, inst int64, repo, sh
 	if err != nil {
 		return ImplementationArchive{}, err
 	}
+	return c.implementationArchive(ctx, inst, p, sha)
+}
+
+func (c *Client) implementationArchive(ctx context.Context, inst int64, p, sha string) (ImplementationArchive, error) {
 	res, _, err := c.sourceRequest(ctx, inst, http.MethodGet, p+"/tarball/"+sha, nil, nil)
 	if res == nil || res.StatusCode != http.StatusFound {
 		if err != nil {

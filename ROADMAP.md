@@ -12,7 +12,7 @@ The [Pair With Me for Ollama wiki](https://github.com/pairwithmeai/pairwithme-ol
 
 `/implement` can load skills committed as `.pairwithmeai/skills/<skill_name>/SKILL.md` on the repository’s default branch. A developer can request a skill by name in a GitHub `/implement` comment. This support is experimental and opt-in through `/implement`; `/ask` and `/spec` do not load repository skills.
 
-## 3. Add indexed checkout search as an `/ask` fallback — planned
+## 3. Add indexed checkout search as an `/ask` fallback — experimental
 
 **Goal:** Let people ask what a codebase does without knowing its filenames or symbols. An empty issue/PR search or directory listing is not evidence that a feature is missing.
 

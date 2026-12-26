@@ -41,6 +41,10 @@ var errUnsafeArchive = errors.New("unsafe source archive")
 // receiveArchive copies exactly size bytes from r to a file, checks the
 // digest and unpacks it into repo, which it recreates.
 func receiveArchive(r io.Reader, size int64, digest, scratch, repo string) error {
+	return receiveArchiveMode(r, size, digest, scratch, repo, false)
+}
+
+func receiveArchiveMode(r io.Reader, size int64, digest, scratch, repo string, readOnly bool) error {
 	if size <= 0 || size > maxIntakeArchive {
 		return fmt.Errorf("archive size %d out of range", size)
 	}
@@ -66,7 +70,7 @@ func receiveArchive(r io.Reader, size int64, digest, scratch, repo string) error
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		return err
 	}
-	_, _, err = unpackArchive(f, repo)
+	_, _, err = unpackArchiveMode(f, repo, readOnly)
 	return err
 }
 
@@ -89,6 +93,10 @@ func validPath(p string) bool {
 // valid path, or any limit exceeded, fails the whole archive. Executable bits
 // are kept.
 func unpackArchive(r io.Reader, dst string) (files int, total int64, err error) {
+	return unpackArchiveMode(r, dst, false)
+}
+
+func unpackArchiveMode(r io.Reader, dst string, readOnly bool) (files int, total int64, err error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return 0, 0, fmt.Errorf("%w: %v", errUnsafeArchive, err)
@@ -120,7 +128,9 @@ func unpackArchive(r io.Reader, dst string) (files int, total int64, err error) 
 		files++
 		total += h.Size
 		mode := os.FileMode(0o644)
-		if h.Mode&0o111 != 0 {
+		if readOnly {
+			mode = 0o400
+		} else if h.Mode&0o111 != 0 {
 			mode = 0o755
 		}
 		target := filepath.Join(dst, filepath.FromSlash(h.Name))

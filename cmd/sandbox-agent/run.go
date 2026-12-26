@@ -134,7 +134,11 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	if slices.Contains(task.Tools, sandbox.RepositorySearchTool) || slices.Contains(task.Tools, sandbox.RepositoryBrowseTool) {
 		search = cfg.SendRepositorySearch
 	}
-	baseURL, closeRelay, err := startRelay(in, cfg.SendChat, search)
+	var code *codeSearch
+	if search != nil && !task.Export && slices.Contains(task.Tools, sandbox.FindCodeTool) {
+		code = &codeSearch{scratch: cfg.cacheDir()}
+	}
+	baseURL, closeRelay, err := startRelay(in, cfg.SendChat, search, code)
 	if err != nil {
 		return fail("start model relay: %v", err)
 	}
@@ -148,6 +152,9 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 		}
 		if slices.Contains(task.Tools, sandbox.RepositoryBrowseTool) {
 			cfg.ExtraEnv = append(cfg.ExtraEnv, "PAIRWITHME_REPOSITORY_BROWSE=1")
+		}
+		if code != nil {
+			cfg.ExtraEnv = append(cfg.ExtraEnv, "PAIRWITHME_FIND_CODE=1")
 		}
 		if slices.Contains(task.Tools, sandbox.RepositoryPullDiffTool) {
 			cfg.ExtraEnv = append(cfg.ExtraEnv, "PAIRWITHME_REPOSITORY_PR_DIFF=1")

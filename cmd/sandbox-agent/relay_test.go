@@ -31,7 +31,7 @@ func TestShellSeesOnlyLocalModel(t *testing.T) {
 func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
 	in := strings.NewReader("{\"hits\":[{\"number\":12}]}\n{\"diff\":{\"number\":12,\"files\":[{\"filename\":\"reactions.go\",\"patch\":\"+react(ReactionRocket)\"}]}}\n{\"snapshot\":{\"action\":\"read\",\"text\":\"Roadmap evidence\"}}\n{\"data\":\"chunk\"}\n{\"done\":true}\n")
 	queries := make(chan sandbox.RepositorySearchRequest, 3)
-	base, closeRelay, err := startRelay(in, func([]byte) {}, func(req sandbox.RepositorySearchRequest) { queries <- req })
+	base, closeRelay, err := startRelay(in, func([]byte) {}, func(req sandbox.RepositorySearchRequest) { queries <- req }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,7 @@ func TestLoopbackRepositorySearchDoesNotConsumeChatReply(t *testing.T) {
 	}{
 		{"/repository-search", `{}`, "invalid repository lookup", 400},
 		{"/repository-search", `{"query":"retry limits","pull_request":12}`, "invalid repository lookup", 400},
+		{"/repository-search", `{"code_query":"skills"}`, "404 page not found", 404},
 		{"/repository-search", `{"query":"retry limits"}`, `"number":12`, 200},
 		{"/repository-search", `{"pull_request":12}`, `+react(ReactionRocket)`, 200},
 		{"/repository-search", `{"browse":{"action":"write","path":"ROADMAP.md"}}`, "invalid repository lookup", 400},
@@ -72,7 +73,7 @@ func TestLoopbackRelay(t *testing.T) {
 		if string(body) != "{}" {
 			t.Error("wrong body")
 		}
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

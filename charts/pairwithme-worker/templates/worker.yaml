@@ -6,6 +6,12 @@
 {{- if and .Values.implement.enabled .Values.sandbox.egress.enabled }}
 {{- fail "implement.enabled requires sandbox.egress.enabled=false" }}
 {{- end }}
+{{- if and .Values.ask.findCode (not .Values.ask.repositoryBrowse) }}
+{{- fail "ask.findCode requires ask.repositoryBrowse" }}
+{{- end }}
+{{- if and .Values.ask.findCode .Values.sandbox.egress.enabled }}
+{{- fail "ask.findCode requires sandbox.egress.enabled=false" }}
+{{- end }}
 {{- $tokenSecret := .Values.ollama.tokenSecret -}}
 {{- $secretName := .Values.ollama.secretName -}}
 {{- if or (and $tokenSecret $secretName) (not (or $tokenSecret $secretName)) }}
@@ -136,6 +142,9 @@ spec:
             {{- end }}
             {{- if .Values.ask.repositoryBrowse }}
             - --ask.repository-browse=true
+            {{- end }}
+            {{- if .Values.ask.findCode }}
+            - --ask.find-code=true
             {{- end }}
             - {{ printf "--spec.reference-timeout=%s" .Values.spec.referenceTimeout | quote }}
             {{- with .Values.spec.referenceAllowlist }}

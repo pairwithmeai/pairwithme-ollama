@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net"
@@ -15,7 +16,7 @@ import (
 // Opted-in /ask runs can also use a repository lookup route on the same listener.
 // Serialize requests and drain each reply even if the client disconnects,
 // since the attach stream has a single stdin reader.
-func startRelay(in io.Reader, send func([]byte), search func(sandbox.RepositorySearchRequest)) (string, func(), error) {
+func startRelay(in io.Reader, send func([]byte), search func(sandbox.RepositorySearchRequest), code *codeSearch) (string, func(), error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err
@@ -31,6 +32,10 @@ func startRelay(in io.Reader, send func([]byte), search func(sandbox.RepositoryS
 				http.Error(w, "invalid repository lookup", http.StatusBadRequest)
 				return
 			}
+			if req.CodeQuery != "" && code == nil {
+				http.NotFound(w, r)
+				return
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if r.Context().Err() != nil {
@@ -41,6 +46,31 @@ func startRelay(in io.Reader, send func([]byte), search func(sandbox.RepositoryS
 			if err := dec.Decode(&reply); err != nil {
 				http.Error(w, "repository search failed", http.StatusBadGateway)
 				return
+			}
+			if header := reply.CodeArchive; header != nil {
+				if req.CodeQuery == "" || header.Size <= 0 || header.Size > sandbox.MaxArchiveBytes {
+					http.Error(w, "invalid code archive frame", http.StatusBadGateway)
+					return
+				}
+				// The JSON decoder may have already buffered part of the
+				// archive. Preserve its unread bytes and the underlying stream.
+				raw := bufio.NewReader(io.MultiReader(dec.Buffered(), in))
+				if delim, err := raw.ReadByte(); err != nil || delim != '\n' {
+					http.Error(w, "invalid code archive delimiter", http.StatusBadGateway)
+					return
+				}
+				archive := &io.LimitedReader{R: raw, N: header.Size}
+				code.load(archive, *header)
+				_, err := io.Copy(io.Discard, archive)
+				if err != nil || archive.N != 0 {
+					http.Error(w, "incomplete code archive", http.StatusBadGateway)
+					return
+				}
+				in, dec = raw, json.NewDecoder(raw)
+				reply.CodeArchive = nil
+			}
+			if req.CodeQuery != "" && reply.Error == "" {
+				reply.Code, reply.Error = code.lookup(r.Context(), req.CodeQuery)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(reply)
