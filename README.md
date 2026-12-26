@@ -222,6 +222,8 @@ Cross-repository issue and PR reads are disabled by default. See the [worker cha
 
 Once an operator has enabled [`/implement`](charts/pairwithme-worker/README.md#implement-an-issue), post a **new** `@pairwithmeai /implement` comment on an issue. You can add guidance after the command. You must be on the worker's sender allowlist and have repository write access. The worker uses the latest eligible App-authored spec from before your comment, or implements the issue itself if none is in the recent discussion. It opens a **draft** PR and reports the request, selected spec and digest (if any), pinned base commit, and checks run. It never merges the PR.
 
+`/implement` also loads [repository skills](charts/pairwithme-worker/README.md#repository-skills) from `.pairwithmeai/skills/<skill_name>/SKILL.md` in the pinned base checkout.
+
 ## Local Build, Test & Layout
 
 Requires Go 1.26 or newer:

@@ -270,7 +270,19 @@ func preparePi(cfg Config, t sandbox.Task, baseURL string) ([]string, error) {
 	}
 	args = append(args, "--tools", strings.Join(dedupeStrings(tools), ","), "--append-system-prompt", instructions)
 	args = append(args, ext...)
-	return append(args, "--offline", "--no-mcp", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files"), nil
+	args = append(args, "--offline", "--no-approve", "--no-mcp", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files")
+	// Only implementation tasks have a repository snapshot and a read tool.
+	// Explicit --skill paths are honored even with --no-skills.
+	if t.Export {
+		skills, err := repositorySkillPaths(cfg.repoDir())
+		if err != nil {
+			return nil, fmt.Errorf("discover repository skills: %w", err)
+		}
+		for _, skill := range skills {
+			args = append(args, "--skill", "./"+skill)
+		}
+	}
+	return args, nil
 }
 
 func dedupeStrings(items []string) []string {
