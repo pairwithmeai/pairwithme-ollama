@@ -8,7 +8,8 @@ package sandbox
 //
 // After the archive, each chat event receives a sequence of ChatReply
 // lines on stdin, ending with Done. A repository_search event receives one
-// RepositorySearchReply line. Only one request is in flight.
+// RepositorySearchReply line. A reply with a CodeArchiveHeader is followed
+// by exactly that header's Size raw bytes. Only one request is in flight.
 
 // Task is everything one sandbox run needs besides the source archive.
 type Task struct {

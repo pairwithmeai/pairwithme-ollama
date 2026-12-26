@@ -36,6 +36,9 @@ func (c *Client) AskWithRepositoryTools(ctx context.Context, pod AgentPod, id, p
 	if tools.Browse != nil {
 		instructions += repositoryBrowseInstructions
 	}
+	if tools.FindCode != nil {
+		instructions += findCodeInstructions
+	}
 	return c.inferForComment(ctx, pod, id, prompt, instructions, endpoint, timeout, maxTurns, tools)
 }
 
@@ -64,8 +67,8 @@ func newCommentTask(id, prompt, instructions string, model Model, timeout time.D
 	}, archive, nil
 }
 
-// inferForComment passes no repository archive, executable tools, Kubernetes
-// credentials, persistent volume, or cloud credentials to the sandbox.
+// inferForComment starts without source and passes no executable tools,
+// Kubernetes credentials, persistent volume, or cloud credentials.
 func (c *Client) inferForComment(ctx context.Context, pod AgentPod, id, prompt, instructions string, endpoint Endpoint, timeout time.Duration, maxTurns int, tools RepositoryTools) (Result, error) {
 	task, archive, err := newCommentTask(id, prompt, instructions, endpoint.Model, timeout, maxTurns)
 	if err != nil {

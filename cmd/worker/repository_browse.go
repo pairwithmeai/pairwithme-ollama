@@ -11,9 +11,18 @@ import (
 	"github.com/jbrisbin/pairwithme/internal/sandbox"
 )
 
-func askRepositoryBrowse(gh *github.Client, d events.GitHubCommandDetected) sandbox.RepositorySearch {
+func bindAskRepository(gh *github.Client, d events.GitHubCommandDetected, tools *sandbox.RepositoryTools, findCode bool) {
 	browser, bindErr := gh.RepositoryBrowser(d.InstallationID, d.Repository.ID, d.Repository.FullName)
-	return func(ctx context.Context, req sandbox.RepositorySearchRequest) sandbox.RepositorySearchReply {
+	if findCode {
+		tools.FindCode = func(ctx context.Context) ([]byte, string, bool, error) {
+			if bindErr != nil {
+				return nil, "", false, bindErr
+			}
+			archive, revision, partial, err := browser.CodeSearchArchive(ctx)
+			return archive.Data, revision, partial, err
+		}
+	}
+	tools.Browse = func(ctx context.Context, req sandbox.RepositorySearchRequest) sandbox.RepositorySearchReply {
 		if bindErr != nil {
 			return browseFailure(bindErr)
 		}

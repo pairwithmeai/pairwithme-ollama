@@ -40,6 +40,62 @@ type browseCommit struct {
 	}
 }
 
+// pinDefault uses the caller's budget, so an exhausted browse budget cannot
+// prevent a separately budgeted fallback from pinning its first snapshot.
+func (b *RepositoryBrowser) pinDefault(ctx context.Context) error {
+	if b.head == "" {
+		// Omitting sha on GitHub's commits API selects the default branch.
+		var head []browseCommit
+		if err := b.reader.get(ctx, "contents", "/commits?per_page=1", &head); err != nil {
+			return err
+		}
+		if len(head) != 1 || !commitID.MatchString(head[0].SHA) {
+			return ErrReferenceFile
+		}
+		b.head = strings.ToLower(head[0].SHA)
+		b.seen[b.head] = true
+	}
+	return nil
+}
+
+// CodeSearchArchive loads source for the default-branch snapshot only. Check
+// the archive against the Git tree: export-ignore can omit paths, and modified
+// archive blobs (for example export-subst) are not evidence of tracked content.
+func (b *RepositoryBrowser) CodeSearchArchive(ctx context.Context) (archive ImplementationArchive, revision string, partial bool, err error) {
+	ctx = context.WithValue(ctx, referenceBudgetKey{}, &ReferenceBudget{8, 20 << 20, 16 << 20})
+	if err = b.pinDefault(ctx); err != nil {
+		return
+	}
+	tree, err := b.reader.commitTree(ctx, b.head)
+	if err != nil {
+		return archive, "", false, err
+	}
+	files, err := b.reader.client.implementationTree(ctx, b.reader.inst, b.reader.path, tree)
+	if err != nil {
+		return archive, "", false, err
+	}
+	archive, err = b.reader.client.implementationArchive(ctx, b.reader.inst, b.reader.path, b.head)
+	if err != nil {
+		return
+	}
+	verified := make(map[string]struct{}, len(archive.Files))
+	partial = archive.Omitted > 0
+	for _, file := range files {
+		if file.Type == "tree" {
+			continue
+		}
+		if got, ok := archive.Files[file.Path]; ok && got == file {
+			verified[file.Path] = struct{}{}
+		} else {
+			partial = true
+		}
+	}
+	if len(verified) != len(archive.Files) {
+		return ImplementationArchive{}, "", false, ErrImplementationSource
+	}
+	return archive, b.head, partial, nil
+}
+
 func (b *RepositoryBrowser) Lookup(ctx context.Context, req repository.Request) (*repository.Snapshot, error) {
 	if !req.Valid() {
 		return nil, ErrReferenceFile
@@ -49,17 +105,8 @@ func (b *RepositoryBrowser) Lookup(ctx context.Context, req repository.Request) 
 	if sha != "" && !b.seen[sha] {
 		return nil, ErrBrowseCommit
 	}
-	if b.head == "" {
-		// Omitting sha on GitHub's commits API selects the default branch.
-		var head []browseCommit
-		if err := b.reader.get(ctx, "contents", "/commits?per_page=1", &head); err != nil {
-			return nil, err
-		}
-		if len(head) != 1 || !commitID.MatchString(head[0].SHA) {
-			return nil, ErrReferenceFile
-		}
-		b.head = strings.ToLower(head[0].SHA)
-		b.seen[b.head] = true
+	if err := b.pinDefault(ctx); err != nil {
+		return nil, err
 	}
 	if sha == "" {
 		sha = b.head

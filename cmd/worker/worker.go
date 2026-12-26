@@ -40,6 +40,7 @@ type options struct {
 	Ask          struct {
 		RepositorySearch bool `config:"repository-search" usage:"Enable read-only issue and PR search for /ask"`
 		RepositoryBrowse bool `config:"repository-browse" usage:"Enable read-only Git tree, file and commit history lookups for /ask"`
+		FindCode         bool `config:"find-code" usage:"Enable indexed checkout search as an /ask fallback (requires repository-browse)"`
 	}
 	Spec struct {
 		ReferenceTimeout   time.Duration `config:"reference-timeout" default:"8s" usage:"Whole /spec GitHub reference resolution deadline"`
@@ -176,6 +177,9 @@ func (o *options) validate() ([]int64, error) {
 	}
 	if o.Sandbox.MaxTurns <= 0 {
 		return nil, errors.New("--sandbox.max-turns must be positive")
+	}
+	if o.Ask.FindCode && !o.Ask.RepositoryBrowse {
+		return nil, errors.New("--ask.find-code requires --ask.repository-browse")
 	}
 	if o.Spec.ReferenceTimeout <= 0 {
 		return nil, errors.New("--spec.reference-timeout must be positive")
@@ -335,7 +339,7 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 				}
 			}
 			if o.Ask.RepositoryBrowse {
-				tools.Browse = askRepositoryBrowse(gh, d)
+				bindAskRepository(gh, d, &tools, o.Ask.FindCode)
 			}
 			return metrics.sandbox(func() (sandbox.Result, error) {
 				return client.AskWithRepositoryTools(ctx, o.sandboxPod(o.Sandbox.Image), d.DeliveryID, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns, tools)
