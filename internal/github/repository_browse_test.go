@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,6 +54,18 @@ func TestRepositoryBrowsePinsDefaultAndReadsOnlyItsHistory(t *testing.T) {
 		case "/repos/acme/app/git/commits/" + head, "/repos/acme/app/git/commits/" + old:
 			encode(map[string]any{"sha": r.URL.Path[len(r.URL.Path)-40:], "tree": map[string]string{"sha": root}})
 		case "/repos/acme/app/git/trees/" + root:
+			if r.URL.RawQuery == "recursive=1" {
+				tree := []referenceTreeEntry{
+					{Path: path, Type: "blob", Mode: "100644", SHA: blob},
+					{Path: "0-symlink.md", Type: "blob", Mode: "120000", SHA: blob},
+					{Path: "../bad.md", Type: "blob", Mode: "100644", SHA: blob},
+				}
+				for i := range 20 {
+					tree = append(tree, referenceTreeEntry{Path: fmt.Sprintf("docs/md/%02d.go", i), Type: "blob", Mode: "100644", SHA: blob})
+				}
+				encode(map[string]any{"tree": tree, "truncated": true})
+				return
+			}
 			encode(map[string]any{"tree": []referenceTreeEntry{{Path: "docs", Type: "tree", Mode: "040000", SHA: dir}, {Path: "link", Type: "blob", Mode: "120000", SHA: blob}, {Path: "vendor", Type: "commit", Mode: "160000", SHA: old}}})
 		case "/repos/acme/app/git/trees/" + dir:
 			if apiNotFound.Load() {
@@ -96,7 +109,17 @@ func TestRepositoryBrowsePinsDefaultAndReadsOnlyItsHistory(t *testing.T) {
 	if rootList.Revision != head || len(rootList.Entries) != 1 || rootList.Entries[0].Name != "docs" || !rootList.Partial {
 		t.Fatalf("wrong root listing: %+v", rootList)
 	}
-	if got := lookup(repository.Request{Action: "read", Path: path, StartLine: 2}); got.Text != "second line\n" || got.Revision != head || got.StartLine != 2 {
+	found := lookup(repository.Request{Action: "find", Keyword: "MD"})
+	if found.Revision != head || len(found.Paths) != 20 || found.Paths[0] != path || found.Paths[1] != "docs/md/00.go" || found.NextPage != 2 || !found.Partial || blobReads.Load() != 0 {
+		t.Fatalf("wrong first path search page: %+v", found)
+	}
+	if got := lookup(repository.Request{Action: "find", Keyword: "md", Page: 2}); len(got.Paths) != 1 || got.Paths[0] != "docs/md/19.go" || !got.Partial || got.NextPage != 0 {
+		t.Fatalf("wrong second path search page: %+v", got)
+	}
+	if got := lookup(repository.Request{Action: "find", Keyword: "skills"}); len(got.Paths) != 0 || !got.Partial || got.Revision != head {
+		t.Fatalf("wrong empty truncated search: %+v", got)
+	}
+	if got := lookup(repository.Request{Action: "read", Path: found.Paths[0], StartLine: 2}); got.Text != "second line\n" || got.Revision != head || got.StartLine != 2 {
 		t.Fatalf("wrong current file: %+v", got)
 	}
 	if got := lookup(repository.Request{Action: "history", Path: path, Page: 2}); len(got.Commits) != 10 || !got.Partial || got.NextPage != 3 || got.Commits[0].SHA != old {
