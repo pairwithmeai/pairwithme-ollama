@@ -36,6 +36,23 @@ func TestTraceAttributeAllowlist(t *testing.T) {
 	}
 }
 
+func TestRepositoryBrowseTraceAttributeAllowlist(t *testing.T) {
+	attrs := ExportTraceAttributes([]attribute.KeyValue{
+		attribute.String("browse.action", "read"),
+		attribute.String("browse.action", "private/path"),
+		attribute.String("browse.failure", "github_http_error"),
+		attribute.String("browse.failure", "ghp_secret"),
+		attribute.Int("github.status", 403),
+		attribute.Int("github.status", 0),
+		attribute.Int("github.status", 600),
+		attribute.String("github.status", "403"),
+	})
+	if len(attrs) != 3 || attrs[0].Key != "pairwithme.repository_browse.action" ||
+		attrs[1].Key != "pairwithme.repository_browse.failure_reason" || attrs[2].Key != "pairwithme.github.http_status" {
+		t.Fatalf("unexpected exported attributes: %v", attrs)
+	}
+}
+
 func TestRecordSpanKeepsIDsAndParent(t *testing.T) {
 	memory := tracetest.NewInMemoryExporter()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memory), sdktrace.WithIDGenerator(IDGenerator{}))
