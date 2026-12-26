@@ -152,7 +152,10 @@ func safeValue(kind attrKind, v attribute.Value) bool {
 			return v.Type() == attribute.STRING
 		}
 	case kindBrowseAction:
-		return v.Type() == attribute.STRING && (v.AsString() == "list" || v.AsString() == "read" || v.AsString() == "history")
+		switch v.AsString() {
+		case "find", "list", "read", "history":
+			return v.Type() == attribute.STRING
+		}
 	case kindBrowseOutcome:
 		switch v.AsString() {
 		case "path_not_found", "not_a_directory", "not_a_file":

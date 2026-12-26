@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -106,6 +108,10 @@ func (b *RepositoryBrowser) Lookup(ctx context.Context, req repository.Request) 
 			page = 1 // Page numbers for a missing path don't apply to its parent.
 		}
 		browseList(out, directory, entries, page)
+	case "find":
+		if err := b.findPaths(ctx, out, req.Keyword, page); err != nil {
+			return nil, err
+		}
 	case "history":
 		const size = 10
 		q := url.Values{"sha": {sha}, "page": {strconv.Itoa(page)}, "per_page": {strconv.Itoa(size)}}
@@ -130,6 +136,51 @@ func (b *RepositoryBrowser) Lookup(ctx context.Context, req repository.Request) 
 		browseMorePages(out, page, len(commits) >= size)
 	}
 	return out, nil
+}
+
+// findPaths searches only names in the pinned Git tree, never blob contents.
+// The existing API response/request budgets cap the recursive tree load.
+func (b *RepositoryBrowser) findPaths(ctx context.Context, out *repository.Snapshot, keyword string, page int) error {
+	sha, err := b.reader.commitTree(ctx, out.Revision)
+	if err != nil {
+		return err
+	}
+	var tree struct {
+		Truncated bool
+		Tree      []referenceTreeEntry
+	}
+	if err := b.reader.get(ctx, "contents", "/git/trees/"+sha+"?recursive=1", &tree); err != nil {
+		return err
+	}
+	if tree.Tree == nil {
+		return ErrReferenceFile
+	}
+	out.Partial = tree.Truncated
+	keyword = strings.ToLower(keyword)
+	var names, nested []string
+	for _, e := range tree.Tree {
+		if !e.regular() || !strings.Contains(strings.ToLower(e.Path), keyword) {
+			continue
+		}
+		if !repository.ValidPath(e.Path) || !commitID.MatchString(e.SHA) {
+			out.Partial = true
+			continue
+		}
+		if strings.Contains(strings.ToLower(path.Base(e.Path)), keyword) {
+			names = append(names, e.Path)
+		} else {
+			nested = append(nested, e.Path)
+		}
+	}
+	slices.Sort(names)
+	slices.Sort(nested)
+	paths := append(names, nested...)
+	const size = 20
+	start := min((page-1)*size, len(paths))
+	end := min(start+size, len(paths))
+	out.Paths = paths[start:end]
+	browseMorePages(out, page, end < len(paths))
+	return nil
 }
 
 func browseList(out *repository.Snapshot, directory string, entries []referenceTreeEntry, page int) {
