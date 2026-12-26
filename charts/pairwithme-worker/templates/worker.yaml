@@ -134,6 +134,9 @@ spec:
             {{- if .Values.ask.repositorySearch }}
             - --ask.repository-search=true
             {{- end }}
+            {{- if .Values.ask.repositoryBrowse }}
+            - --ask.repository-browse=true
+            {{- end }}
             - {{ printf "--spec.reference-timeout=%s" .Values.spec.referenceTimeout | quote }}
             {{- with .Values.spec.referenceAllowlist }}
             - {{ printf "--spec.reference-allowlist=%s" (join "," .) | quote }}

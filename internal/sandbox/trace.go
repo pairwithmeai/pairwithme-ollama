@@ -13,7 +13,7 @@ import (
 // TraceToolName is intentionally not derived from arguments or tool output.
 func TraceToolName(name string) string {
 	switch name {
-	case "read", "edit", "write", "bash", "grep", "find", "ls", "done", "blocked":
+	case "read", "edit", "write", "bash", "grep", "find", "ls", "done", "blocked", RepositorySearchTool, RepositoryPullDiffTool, RepositoryBrowseTool:
 		return name
 	default:
 		return "other"

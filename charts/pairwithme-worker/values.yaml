@@ -14,6 +14,7 @@ repositoryID: ""
 senderIDs: "" # CSV of numeric GitHub user IDs
 ask:
   repositorySearch: false # opt in to read-only issue and PR search
+  repositoryBrowse: false # opt in to read-only Git trees, files and commit history
 spec:
   referenceTimeout: 8s # end-to-end /spec reference resolution, including authentication
   referenceAllowlist: [] # optional owner/repo=ID entries; allow disclosure to the target thread

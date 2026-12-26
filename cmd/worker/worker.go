@@ -39,6 +39,7 @@ type options struct {
 	RepositoryID int64                      `required:"true" usage:"GitHub repository ID allowed to launch sandbox requests"`
 	Ask          struct {
 		RepositorySearch bool `config:"repository-search" usage:"Enable read-only issue and PR search for /ask"`
+		RepositoryBrowse bool `config:"repository-browse" usage:"Enable read-only Git tree, file and commit history lookups for /ask"`
 	}
 	Spec struct {
 		ReferenceTimeout   time.Duration `config:"reference-timeout" default:"8s" usage:"Whole /spec GitHub reference resolution deadline"`
@@ -305,9 +306,9 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		GitHub:       gh,
 		Reactions:    gh,
 		Ask: func(ctx context.Context, d events.GitHubCommandDetected, question string) (sandbox.Result, error) {
-			var search sandbox.RepositorySearch
+			var tools sandbox.RepositoryTools
 			if o.Ask.RepositorySearch {
-				search = func(ctx context.Context, req sandbox.RepositorySearchRequest) sandbox.RepositorySearchReply {
+				tools.Search = func(ctx context.Context, req sandbox.RepositorySearchRequest) sandbox.RepositorySearchReply {
 					if req.PullRequest > 0 {
 						files, partial, err := gh.SearchPullFiles(ctx, d.InstallationID, d.Repository.ID, d.Repository.FullName, req.PullRequest)
 						if err != nil {
@@ -333,8 +334,11 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 					return reply
 				}
 			}
+			if o.Ask.RepositoryBrowse {
+				tools.Browse = askRepositoryBrowse(gh, d)
+			}
 			return metrics.sandbox(func() (sandbox.Result, error) {
-				return client.AskWithRepositorySearch(ctx, o.sandboxPod(o.Sandbox.Image), d.DeliveryID, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns, search)
+				return client.AskWithRepositoryTools(ctx, o.sandboxPod(o.Sandbox.Image), d.DeliveryID, question, endpoint, o.Sandbox.Timeout, o.Sandbox.MaxTurns, tools)
 			})
 		},
 		Spec: func(ctx context.Context, id string, input worker.SpecInput) (sandbox.Result, error) {

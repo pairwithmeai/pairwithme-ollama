@@ -7,7 +7,66 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/jbrisbin/pairwithme/internal/repository"
 )
+
+func TestRepositoryBrowseProtocol(t *testing.T) {
+	var stream bytes.Buffer
+	worker, err := StartEvents(&stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := AcceptEvents(&stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := []RepositorySearchRequest{
+		{Query: "search disabled"},
+		{Browse: &repository.Request{Action: "read", Path: "../invalid"}},
+	}
+	for range 8 {
+		requests = append(requests, RepositorySearchRequest{Browse: &repository.Request{Action: "read", Path: "ROADMAP.md"}})
+	}
+	for _, req := range requests {
+		if err := agent.WriteEvent(&stream, Event{Type: EventRepositorySearch, RepositorySearchRequest: req}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := agent.WriteEvent(&stream, Event{Type: EventResult, Result: &Result{Outcome: OutcomeDone}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var replies bytes.Buffer
+	var found bool
+	calls := 0
+	tools := RepositoryTools{Browse: func(ctx context.Context, req RepositorySearchRequest) RepositorySearchReply {
+		calls++
+		if _, ok := ctx.Deadline(); !ok || req.Browse.Path != "ROADMAP.md" {
+			t.Errorf("unexpected lookup: %+v", req)
+		}
+		return RepositorySearchReply{Snapshot: &repository.Snapshot{Text: "# Roadmap", Action: "read"}}
+	}}
+	if got := strings.Join(tools.appendTo([]string{"done", "blocked"}), ","); got != "done,blocked,browse_repository" {
+		t.Fatalf("unexpected browse-only tools: %s", got)
+	}
+	if _, err := readObservedResult(&stream, worker, nil, nil, repositorySearchRelay(t.Context(), &replies, tools, &found)); err != nil || found || calls != 7 {
+		t.Fatalf("browse relay: calls=%d research=%v err=%v", calls, found, err)
+	}
+	dec := json.NewDecoder(&replies)
+	for i := range requests {
+		var reply RepositorySearchReply
+		wantError := i < 2 || i == len(requests)-1
+		if err := dec.Decode(&reply); err != nil || wantError != (reply.Error != "") || (!wantError && (reply.Snapshot == nil || reply.Snapshot.Text != "# Roadmap")) {
+			t.Fatalf("reply %d: %+v err=%v", i, reply, err)
+		}
+	}
+	for _, name := range []string{RepositoryBrowseTool, RepositorySearchTool, RepositoryPullDiffTool} {
+		if TraceToolName(name) != name {
+			t.Fatalf("tool name hidden in traces: %s", name)
+		}
+	}
+}
 
 func TestRepositorySearchProtocol(t *testing.T) {
 	stream := func() (*bytes.Buffer, *EventStream) {
@@ -44,7 +103,7 @@ func TestRepositorySearchProtocol(t *testing.T) {
 	var replies bytes.Buffer
 	var found bool
 	calls := 0
-	handler := repositorySearchRelay(t.Context(), &replies, func(ctx context.Context, req RepositorySearchRequest) RepositorySearchReply {
+	handler := repositorySearchRelay(t.Context(), &replies, RepositoryTools{Search: func(ctx context.Context, req RepositorySearchRequest) RepositorySearchReply {
 		calls++
 		if _, ok := ctx.Deadline(); !ok {
 			t.Error("search without a deadline")
@@ -59,7 +118,7 @@ func TestRepositorySearchProtocol(t *testing.T) {
 			t.Errorf("unexpected lookup: %+v", req)
 		}
 		return RepositorySearchReply{}
-	}, &found)
+	}}, &found)
 	result, err := readObservedResult(wire, keys, nil, nil, handler)
 	if err != nil || !found || result.Outcome != OutcomeDone || calls != 3 || result.RepositoryResearch {
 		t.Fatalf("search protocol: found=%v result=%+v calls=%d err=%v", found, result, calls, err)
