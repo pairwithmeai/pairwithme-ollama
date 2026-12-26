@@ -6,7 +6,11 @@ import (
 	"io"
 	"time"
 
+	"github.com/jbrisbin/pairwithme/internal/events"
 	"github.com/jbrisbin/pairwithme/internal/repository"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -58,12 +62,19 @@ type RepositoryPullDiff struct {
 	Files  []RepositoryPullFile `json:"files"`
 }
 
+// RepositoryBrowseDiagnostic is worker-only trace metadata, never a tool result.
+type RepositoryBrowseDiagnostic struct {
+	Reason       string
+	GitHubStatus int
+}
+
 type RepositorySearchReply struct {
-	Snapshot *repository.Snapshot `json:"snapshot,omitempty"`
-	Diff     *RepositoryPullDiff  `json:"diff,omitempty"`
-	Hits     []RepositoryHit      `json:"hits"`
-	Partial  bool                 `json:"partial,omitempty"`
-	Error    string               `json:"error,omitempty"`
+	BrowseDiagnostic RepositoryBrowseDiagnostic `json:"-"`
+	Snapshot         *repository.Snapshot       `json:"snapshot,omitempty"`
+	Diff             *RepositoryPullDiff        `json:"diff,omitempty"`
+	Hits             []RepositoryHit            `json:"hits"`
+	Partial          bool                       `json:"partial,omitempty"`
+	Error            string                     `json:"error,omitempty"`
 }
 
 // RepositorySearch is bound to one authorized repository by the worker. The
@@ -93,10 +104,16 @@ func repositorySearchRelay(ctx context.Context, stream io.Writer, tools Reposito
 	searches, diffs, browses := 3, 2, 8
 	return func(req RepositorySearchRequest) error {
 		var reply RepositorySearchReply
+		lookupCtx := ctx
+		var span trace.Span
 		lookup := tools.Search
 		remaining, limitError := &searches, "Repository search limit reached."
 		switch {
 		case req.Browse != nil:
+			lookupCtx, span = events.StartSpan(ctx, "worker.repository_browse",
+				attribute.String("tool.name", RepositoryBrowseTool),
+				attribute.String("browse.action", req.Browse.Action))
+			defer span.End()
 			lookup = tools.Browse
 			remaining, limitError = &browses, "Repository browse limit reached."
 		case req.PullRequest != 0:
@@ -105,14 +122,17 @@ func repositorySearchRelay(ctx context.Context, stream io.Writer, tools Reposito
 		switch {
 		case lookup == nil:
 			reply.Error = "This repository lookup is not enabled."
+			reply.BrowseDiagnostic.Reason = "disabled"
 		case *remaining == 0:
 			reply.Error = limitError
+			reply.BrowseDiagnostic.Reason = "lookup_limit"
 		default:
 			(*remaining)--
 			if !req.Valid() {
 				reply.Error = "Use exactly one valid repository lookup."
+				reply.BrowseDiagnostic.Reason = "invalid_request"
 			} else {
-				call, cancel := context.WithTimeout(ctx, 8*time.Second)
+				call, cancel := context.WithTimeout(lookupCtx, 8*time.Second)
 				reply = lookup(call, req)
 				cancel()
 				// Only issue/PR evidence qualifies a reply for later /spec reuse.
@@ -122,6 +142,22 @@ func repositorySearchRelay(ctx context.Context, stream io.Writer, tools Reposito
 		if reply.Hits == nil {
 			reply.Hits = []RepositoryHit{}
 		}
-		return json.NewEncoder(stream).Encode(reply)
+		err := json.NewEncoder(stream).Encode(reply)
+		if span != nil && (reply.Error != "" || err != nil) {
+			diag := reply.BrowseDiagnostic
+			if diag.Reason == "" {
+				diag.Reason = "lookup_failed"
+				if reply.Error == "" {
+					diag.Reason = "relay_write_failed"
+				}
+			}
+			span.SetAttributes(events.SafeTraceAttributes(
+				attribute.String("browse.failure", diag.Reason),
+				attribute.Int("github.status", diag.GitHubStatus),
+				attribute.Bool("tool.error", true),
+			)...)
+			span.SetStatus(codes.Error, "tool_failed")
+		}
+		return err
 	}
 }

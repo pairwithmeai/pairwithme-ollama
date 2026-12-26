@@ -27,7 +27,8 @@ import (
 //	                                                          │  ├─ sandbox.start / sandbox.cleanup
 //	                                                          │  └─ sandbox.agent
 //	                                                          │     ├─ sandbox.turn.started / sandbox.turn / sandbox.tool
-//	                                                          │     └─ model.request (worker-side relay)
+//	                                                          │     ├─ model.request (worker-side relay)
+//	                                                          │     └─ worker.repository_browse (worker-side lookup)
 //	                                                          └─ worker.publish
 //
 // Sandbox pods have no route to the trace backend. The worker constructs spans
@@ -76,6 +77,9 @@ const (
 	kindText                  // bounded single-line text (tool summaries)
 	kindBool
 	kindRefusalReason
+	kindBrowseAction
+	kindBrowseFailure
+	kindHTTPStatus
 )
 
 // traceAttributes is the application-owned allowlist: internal key, exported
@@ -120,6 +124,9 @@ var traceAttributes = map[string]struct {
 	"tool.name":         {"pairwithme.tool.name", kindID},
 	"tool.summary":      {"pairwithme.tool.summary", kindText},
 	"tool.error":        {"pairwithme.tool.error", kindBool},
+	"browse.action":     {"pairwithme.repository_browse.action", kindBrowseAction},
+	"browse.failure":    {"pairwithme.repository_browse.failure_reason", kindBrowseFailure},
+	"github.status":     {"pairwithme.github.http_status", kindHTTPStatus},
 	"tokens.input":      {"pairwithme.tokens.input", kindCount},
 	"tokens.cached":     {"pairwithme.tokens.cached_input", kindCount},
 	"tokens.output":     {"pairwithme.tokens.output", kindCount},
@@ -142,6 +149,18 @@ func safeValue(kind attrKind, v attribute.Value) bool {
 		case "installation_not_found", "installation_suspended", "installation_deleted", "repository_not_in_installation", "lost_access_during_run":
 			return v.Type() == attribute.STRING
 		}
+	case kindBrowseAction:
+		return v.Type() == attribute.STRING && (v.AsString() == "list" || v.AsString() == "read" || v.AsString() == "history")
+	case kindBrowseFailure:
+		switch v.AsString() {
+		case "disabled", "lookup_limit", "invalid_request", "repository_denied", "unknown_commit",
+			"request_budget_exhausted", "response_too_large", "deadline_exceeded", "canceled",
+			"path_or_revision_unavailable", "github_token_error", "github_http_error",
+			"github_invalid_response", "github_transport_error", "lookup_failed", "relay_write_failed":
+			return v.Type() == attribute.STRING
+		}
+	case kindHTTPStatus:
+		return v.Type() == attribute.INT64 && v.AsInt64() >= 100 && v.AsInt64() <= 599
 	case kindID:
 		s := v.AsString()
 		return v.Type() == attribute.STRING && len(s) > 0 && len(s) <= 256 && strings.IndexFunc(s, func(r rune) bool {

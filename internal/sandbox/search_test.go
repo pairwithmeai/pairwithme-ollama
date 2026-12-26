@@ -8,7 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jbrisbin/pairwithme/internal/events"
 	"github.com/jbrisbin/pairwithme/internal/repository"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestRepositoryBrowseProtocol(t *testing.T) {
@@ -65,6 +71,70 @@ func TestRepositoryBrowseProtocol(t *testing.T) {
 		if TraceToolName(name) != name {
 			t.Fatalf("tool name hidden in traces: %s", name)
 		}
+	}
+}
+
+func TestRepositoryBrowseWorkerTraceIsSanitized(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() { otel.SetTracerProvider(previous); _ = provider.Shutdown(context.Background()) })
+	ctx, agent := events.StartSpan(t.Context(), "sandbox.agent", attribute.String("delivery.id", "delivery-123"))
+	defer agent.End()
+
+	const private = "private-file.md"
+	var replies bytes.Buffer
+	var found bool
+	handler := repositorySearchRelay(ctx, &replies, RepositoryTools{Browse: func(_ context.Context, req RepositorySearchRequest) RepositorySearchReply {
+		if req.Browse.Action == "list" {
+			return RepositorySearchReply{Snapshot: &repository.Snapshot{Text: private}}
+		}
+		return RepositorySearchReply{
+			Error:            "unavailable " + private,
+			BrowseDiagnostic: RepositoryBrowseDiagnostic{Reason: "github_http_error", GitHubStatus: 403},
+		}
+	}}, &found)
+	for _, req := range []repository.Request{
+		{Action: "read", Path: private},
+		{Action: "list"},
+		{Action: private},
+	} {
+		if err := handler(RepositorySearchRequest{Browse: &req}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	spans := exporter.GetSpans()
+	if len(spans) != 3 || spans[1].Status.Code == codes.Error {
+		t.Fatalf("expected browse failure, success, and rejected request")
+	}
+	want := []map[string]any{
+		{"pairwithme.repository_browse.action": "read", "pairwithme.repository_browse.failure_reason": "github_http_error", "pairwithme.github.http_status": int64(403), "pairwithme.tool.error": true},
+		{"pairwithme.repository_browse.action": "list"},
+		{"pairwithme.repository_browse.failure_reason": "invalid_request", "pairwithme.tool.error": true},
+	}
+	for i, span := range spans {
+		if span.Name != "worker.repository_browse" || span.SpanContext.TraceID() != agent.SpanContext().TraceID() || span.Parent.SpanID() != agent.SpanContext().SpanID() {
+			t.Fatalf("disconnected browse span: %s", span.Name)
+		}
+		if i != 1 && (span.Status.Code != codes.Error || span.Status.Description != "tool_failed") {
+			t.Fatalf("missing safe failure status: %+v", span.Status)
+		}
+		want[i]["pairwithme.github.delivery_id"] = "delivery-123"
+		want[i]["pairwithme.tool.name"] = RepositoryBrowseTool
+		attrs := events.ExportTraceAttributes(span.Attributes)
+		if len(attrs) != len(span.Attributes) || len(attrs) != len(want[i]) || len(span.Events) != 0 {
+			t.Fatalf("unexpected trace metadata: %+v", span.Attributes)
+		}
+		for _, a := range attrs {
+			if a.Value.AsInterface() != want[i][string(a.Key)] {
+				t.Fatalf("unexpected trace attribute: %+v", a)
+			}
+		}
+	}
+	if strings.Contains(replies.String(), "github_http_error") || strings.Contains(replies.String(), "403") {
+		t.Fatal("worker-only diagnostics escaped onto the tool wire")
 	}
 }
 
