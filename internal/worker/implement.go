@@ -45,8 +45,9 @@ type ImplementationGitHub interface {
 }
 
 type Implementation struct {
-	GitHub ImplementationGitHub
-	Run    func(ctx context.Context, id, prompt string, files map[string]string, archive []byte) (sandbox.Result, error)
+	GitHub           ImplementationGitHub
+	PrepareGoModules func(ctx context.Context, installation, repository int64, archive []byte) (*sandbox.GoBundle, error)
+	Run              func(ctx context.Context, id, prompt string, files map[string]string, archive []byte, bundle *sandbox.GoBundle) (sandbox.Result, error)
 }
 
 type implementationRun struct {
@@ -180,8 +181,33 @@ func (r implementationRun) execute(ctx context.Context) (final *implementationRe
 	}
 	preparing.End()
 	cancelPrep()
+	var bundle *sandbox.GoBundle
+	if r.PrepareGoModules != nil {
+		deps, span := events.StartSpan(ctx, "worker.prepare.go_modules")
+		deps, cancel := context.WithTimeout(deps, sandbox.GoFetchTimeout)
+		bundle, err = r.PrepareGoModules(deps, inst, d.Repository.ID, archive.Data)
+		cancel()
+		events.EndSpan(span, err)
+		if err != nil {
+			var depErr *sandbox.GoDependencyError
+			body := "Could not prepare the offline Go dependency bundle. Check the fetch pod and cache configuration before retrying."
+			if errors.As(err, &depErr) {
+				body = depErr.Error() + "."
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				body = "Preparing the offline Go dependency bundle timed out."
+			}
+			slog.WarnContext(ctx, "Go dependency setup failed", "delivery_id", d.DeliveryID, "error", err)
+			finish, cancelFinish := context.WithTimeout(ctx, implementationPublishTimeout)
+			defer cancelFinish()
+			return r.finish(finish, progress, implementationResult{Outcome: sandbox.OutcomeBlocked, Failure: "go_dependency_setup"}, "**Implementation blocked before starting the model**\n\n"+boundedLiteral(neutralizeReplyText(body), 1024)+"\n\n"+proof)
+		}
+	}
 	runCtx := sandbox.WithStartedCallback(ctx, func() { r.react(github.ReactionThumbsUp) })
-	result, err := r.Run(runCtx, d.DeliveryID, prompt, files, archive.Data)
+	result, err := r.Run(runCtx, d.DeliveryID, prompt, files, archive.Data, bundle)
+	if bundle != nil {
+		bundle.Close()
+	}
 	archive.Data = nil
 	if err != nil {
 		return nil, err

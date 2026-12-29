@@ -6,6 +6,10 @@
 {{- if and .Values.implement.enabled .Values.sandbox.egress.enabled }}
 {{- fail "implement.enabled requires sandbox.egress.enabled=false" }}
 {{- end }}
+{{- $goCache := .Values.implement.goCacheBucket -}}
+{{- if and $goCache (or (not .Values.implement.enabled) (not (regexMatch "@sha256:[a-f0-9]{64}$" .Values.implement.image))) }}
+{{- fail "implement.goCacheBucket requires implement.enabled and a digest-pinned Go implement.image" }}
+{{- end }}
 {{- if and .Values.ask.findCode (not .Values.ask.repositoryBrowse) }}
 {{- fail "ask.findCode requires ask.repositoryBrowse" }}
 {{- end }}
@@ -154,6 +158,9 @@ spec:
             - --implement.enabled=true
             - {{ printf "--implement.timeout=%s" .Values.implement.timeout | quote }}
             - {{ printf "--implement.max-turns=%d" (int .Values.implement.maxTurns) | quote }}
+            {{- with $goCache }}
+            - {{ printf "--implement.go-cache-bucket=%s" . | quote }}
+            {{- end }}
             {{- with .Values.implement.image }}
             - {{ printf "--implement.image=%s" . | quote }}
             {{- end }}
@@ -205,13 +212,22 @@ spec:
             {{- end }}
           {{- end }}
           resources:
+            {{- if $goCache }}
+            requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 1Gi}
+            limits: {memory: 256Mi, ephemeral-storage: 1Gi}
+            {{- else }}
             requests: {cpu: 100m, memory: 64Mi}
             limits: {memory: 64Mi}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           volumeMounts:
+            {{- if $goCache }}
+            - name: go-cache-scratch
+              mountPath: /tmp
+            {{- end }}
             - name: commands
               mountPath: /var/run/secrets/pairwithme/commands
               readOnly: true
@@ -229,6 +245,10 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if $goCache }}
+        - name: go-cache-scratch
+          emptyDir: {sizeLimit: 1Gi}
+        {{- end }}
         - name: commands
           secret:
             secretName: {{ required "commandKeySecretName is required" .Values.commandKeySecretName | quote }}

@@ -173,7 +173,7 @@ Enable `telemetry.googleapis.com` and `cloudtrace.googleapis.com` on the destina
 
 Post an authorized GitHub `/ask`, `/spec`, or `/implement` request and find it in **Trace Explorer** using the `pairwithme.github.delivery_id` or `pairwithme.repository` attribute. The trace joins webhook receipt and Pub/Sub publish to each worker attempt. Look for:
 
-- `worker.accepted` and `worker.prepare`: delivery age, thread/context preparation, and spec reference or implementation archive work.
+- `worker.accepted` and `worker.prepare`: delivery age, thread/context preparation, and spec reference or implementation archive work. `worker.prepare.go_modules` covers optional Go dependency setup before model inference.
 - `sandbox.create`, `sandbox.start`, `sandbox.attach`, and `sandbox.cleanup`: pod lifecycle. `sandbox.agent` includes setup, inference, and export where applicable.
 - `sandbox.turn.started` and `sandbox.turn`: turn number, duration, stop reason, provider-reported token counts, and tool count. `model.request` records relay calls; `sandbox.tool` records tool names, durations, and failures. Retry, compaction and the harness's completion nudge appear as separate spans when they occur.
 - `worker.publish.*`: GitHub reply/draft/checkpoint and optional result-event publication. A redelivered command has a separate `pairwithme.attempt_id` in the same trace. `pairwithme.attempt` is present only when Pub/Sub supplies a delivery count.

@@ -34,13 +34,13 @@ const (
 )
 
 func TestImplementGitHubWorkflow(t *testing.T) {
-	for _, phase := range []string{"success", "checkpoint", "ref", "pr", "moved ref", "foreign ref", "revoked", "wrong sender ID", "PR target", "unapproved", "disabled", "blocked", "no changes", "oversized"} {
+	for _, phase := range []string{"success", "checkpoint", "ref", "pr", "moved ref", "foreign ref", "revoked", "wrong sender ID", "PR target", "unapproved", "disabled", "blocked", "no changes", "oversized", "missing Go module"} {
 		t.Run(phase, func(t *testing.T) {
 			fixture := newImplementFixture(t, phase)
 			gh, outside := fakeReferenceAPI(t, fixture.serve)
 			var runs, eventsPublished, acks, nacks int
 			c := Consumer{RepositoryID: 3, GitHubAppID: 42, SenderIDs: []int64{8}, GitHub: gh,
-				Implement: &Implementation{GitHub: gh, Run: func(_ context.Context, id, prompt string, files map[string]string, archive []byte) (sandbox.Result, error) {
+				Implement: &Implementation{GitHub: gh, Run: func(_ context.Context, id, prompt string, files map[string]string, archive []byte, _ *sandbox.GoBundle) (sandbox.Result, error) {
 					runs++
 					for _, check := range []string{`"spec_selected":true`, `Earlier /implement`, `with tests.\n\nKeep it focused.`} {
 						if !strings.Contains(prompt, check) {
@@ -77,6 +77,14 @@ func TestImplementGitHubWorkflow(t *testing.T) {
 					}
 					return nil
 				},
+			}
+			if phase == "missing Go module" {
+				c.Implement.PrepareGoModules = func(_ context.Context, installation, repository int64, archive []byte) (*sandbox.GoBundle, error) {
+					if installation != 37 || repository != 3 || len(archive) == 0 {
+						t.Errorf("unexpected Go preflight input")
+					}
+					return nil, &sandbox.GoDependencyError{Module: "example.org/lib@v1.2.3"}
+				}
 			}
 			if phase == "disabled" {
 				c.Implement = nil
@@ -145,7 +153,7 @@ func TestImplementGitHubWorkflow(t *testing.T) {
 			case "unapproved", "disabled":
 				wantResults = 0
 				fallthrough
-			case "foreign ref", "wrong sender ID", "PR target":
+			case "foreign ref", "wrong sender ID", "PR target", "missing Go module":
 				wantRuns, wantPRs, wantRefs = 0, 0, 0
 			case "revoked", "blocked", "no changes", "oversized":
 				wantPRs, wantRefs = 0, 0
@@ -159,7 +167,7 @@ func TestImplementGitHubWorkflow(t *testing.T) {
 				t.Errorf("missing terminal comment: %q", fixture.terminal)
 			}
 			terminalText := map[string]string{
-				"blocked": "requires_decision", "no changes": "without any publishable changes", "oversized": "exceeded the sandbox export limit",
+				"blocked": "requires_decision", "no changes": "without any publishable changes", "oversized": "exceeded the sandbox export limit", "missing Go module": "example.org/lib at version v1.2.3",
 			}
 			if text := terminalText[phase]; text != "" && !strings.Contains(fixture.terminal, text) {
 				t.Errorf("terminal reply missing %q: %q", text, fixture.terminal)

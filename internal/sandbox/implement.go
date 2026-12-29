@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -21,11 +22,21 @@ const MaxExportBytes = 4 << 20
 
 // Implement runs Pi with a disposable repository and exports changes on done.
 func (c *Client) Implement(ctx context.Context, pod AgentPod, id, prompt string, files map[string]string, archive []byte, endpoint Endpoint, timeout time.Duration, maxTurns int) (Result, error) {
+	return c.ImplementWithGoBundle(ctx, pod, id, prompt, files, archive, nil, endpoint, timeout, maxTurns)
+}
+
+func (c *Client) ImplementWithGoBundle(ctx context.Context, pod AgentPod, id, prompt string, files map[string]string, archive []byte, bundle *GoBundle, endpoint Endpoint, timeout time.Duration, maxTurns int) (Result, error) {
 	task, err := newImplementTask(id, prompt, files, archive, endpoint.Model, timeout, maxTurns)
 	if err != nil {
 		return Result{}, err
 	}
-	return c.runTask(ctx, pod, task, bytes.NewReader(archive), endpoint, timeout)
+	var input io.Reader = bytes.NewReader(archive)
+	if bundle != nil {
+		task.GoBundleSize, task.GoBundleSHA256 = bundle.Size, bundle.SHA256
+		task.Instructions += "\nGo dependencies for the base checkout are available through a local, read-only file proxy. Sandbox networking is disabled. If a missing module version prevents a required check, report the module and version; do not retry network access or change dependencies just to make a check pass."
+		input = io.MultiReader(input, io.NewSectionReader(bundle.File, 0, bundle.Size))
+	}
+	return c.runTask(ctx, pod, task, input, endpoint, timeout)
 }
 
 func newImplementTask(id, prompt string, files map[string]string, archive []byte, model Model, timeout time.Duration, maxTurns int) (Task, error) {

@@ -109,6 +109,16 @@ func execute(ctx context.Context, cfg Config, in *bufio.Reader, log func(string)
 	if err := receiveArchive(in, task.ArchiveSize, task.ArchiveSHA256, cfg.cacheDir(), cfg.repoDir()); err != nil {
 		return fail("intake: %v", err)
 	}
+	if task.GoBundleSize != 0 || task.GoBundleSHA256 != "" {
+		if !task.Export {
+			return fail("Go dependency bundle requires an implementation task")
+		}
+		proxy, err := sandbox.InstallGoBundle(ctx, in, task.GoBundleSize, task.GoBundleSHA256, cfg.cacheDir())
+		if err != nil {
+			return fail("install Go dependencies: %v", err)
+		}
+		cfg.ExtraEnv = append(append([]string(nil), cfg.ExtraEnv...), "GOPROXY=file://"+proxy, "GOFLAGS=-mod=readonly")
+	}
 	p := newProcs(cfg.Reap)
 	if cfg.Reap {
 		if err := setSubreaper(true); err != nil {

@@ -189,6 +189,28 @@ The worker can publish added, modified, and deleted regular files, but not workf
 
 Publication uses a deterministic branch without force updates. Before creating the branch, the worker saves an App-authored checkpoint in its progress comment. Redelivery can use checkpoints in the latest 150 comments to recover the same draft, even if it was closed. If the checkpoint is no longer visible or the branch or draft doesn't match it, the worker refuses to overwrite or replace it. This is not an exactly-once guarantee for progress comments or optional `ai.pairwithme.sandbox.implement.completed.v1` events. Set `implement.enabled: false` to stop accepting new work.
 
+#### Cache Go dependencies before `/implement`
+
+This is opt-in. Deploy worker and Go sandbox images that both contain the feature, then configure an existing private GCS bucket:
+
+```yaml
+implement:
+  enabled: true
+  image: us-central1-docker.pkg.dev/PROJECT/REPO/ollama-sandbox-go@sha256:REPLACE_WITH_DIGEST
+  goCacheBucket: my-private-go-module-cache
+sandbox:
+  egress:
+    enabled: false
+```
+
+Grant the **worker** Google identity `storage.objects.get` and `storage.objects.create` on the bucket (or on the `go-modules/v1/` prefix). Do not grant pod identities access or allow other principals to populate this prefix. Set a bucket lifecycle rule to expire old bundles. The chart creates neither the bucket nor its IAM/lifecycle policy. The worker needs outbound HTTPS to GCS and `proxy.golang.org` (including the Go proxy's signed ZIP redirects to its bucket on `storage.googleapis.com`). The Kubernetes policy stays deny-all for both the fetch pod and the implementation pod; neither needs DNS, cloud credentials, or signed URLs. The worker relays only Go proxy and checksum requests from the fetch pod over attach. This setup sends pinned module paths and versions to the public Go services; only enable it for repositories authorized for that disclosure. Private modules/registries are not supported.
+
+After pinning the checkout, the worker checks the cache before starting the model. A cold run starts a disposable fetch pod using the same Go image. The pod runs `go mod download` on the root `go.mod` and optional `go.sum`, using the local toolchain and Go checksum validation. The worker saves a bundle of successful upstream module responses only if the resolver succeeds without modifying the committed manifests. A warm run skips the fetch pod. Both transfer the bundle to the implementation sandbox, where Go uses a local `file://` proxy and `-mod=readonly`. Artifacts are keyed by installation, repository, image digest and manifest content, not branch. No sandbox files or compiled build artifacts are saved. With a custom `--pubsub.max-extension`, allow the implementation timeout plus **27 minutes** (including up to five minutes for Go dependency setup).
+
+This currently supports a root Go module with committed checksums; it does not resolve Go workspaces, local replacements, or dependencies first added by the model during the run. A missing module version should be reported, not worked around by opening egress. Bundles are capped at 256 MiB and individual upstream responses at 64 MiB.
+
+For a dev smoke test, start with an empty cache for a real Go issue. Verify the worker reports `Go module cache populated`, the `worker.prepare.go_modules` trace span precedes the model, and the build/tests run with egress disabled. Retry with the same manifests and verify `Go module cache hit` with no fetch pod. Use a pinned module version that does not exist to verify an actionable blocked reply and no model calls. When disabled, `/implement` continues to run with the dependencies originally available in its image.
+
 #### Repository skills
 
 Commit a `SKILL.md` under `.pairwithmeai/skills/<skill_name>/` on the repository's default branch. For example, `.pairwithmeai/skills/test-checklist/SKILL.md` could contain:

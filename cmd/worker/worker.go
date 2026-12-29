@@ -47,10 +47,11 @@ type options struct {
 		ReferenceAllowlist []string      `config:"reference-allowlist" usage:"CSV of cross-repository /spec read grants (owner/repo=repository-ID)"`
 	}
 	Implement struct {
-		Enabled  bool          `usage:"Enable issue /implement and draft PR publication"`
-		Image    string        `usage:"Implementation sandbox image; defaults to --sandbox.image"`
-		Timeout  time.Duration `default:"30m" usage:"Maximum /implement task runtime, excluding pod startup"`
-		MaxTurns int           `config:"max-turns" default:"60" usage:"Maximum model turns per /implement request"`
+		Enabled       bool          `usage:"Enable issue /implement and draft PR publication"`
+		Image         string        `usage:"Implementation sandbox image; defaults to --sandbox.image"`
+		Timeout       time.Duration `default:"30m" usage:"Maximum /implement task runtime, excluding pod startup"`
+		MaxTurns      int           `config:"max-turns" default:"60" usage:"Maximum model turns per /implement request"`
+		GoCacheBucket string        `config:"go-cache-bucket" usage:"GCS bucket for pinned /implement Go dependencies; empty disables prefetch"`
 	}
 	SenderIDs []string `config:"sender-ids" required:"true" usage:"CSV of GitHub user IDs allowed to launch sandbox requests"`
 	Sandbox   struct {
@@ -192,6 +193,15 @@ func (o *options) validate() ([]int64, error) {
 	}
 	if o.Implement.Enabled && (o.Implement.Timeout < time.Second || o.Implement.Timeout > time.Hour || o.Implement.MaxTurns <= 0 || o.PubSub.MaxExtension-o.Implement.Timeout < worker.ImplementationAckOverhead) {
 		return nil, errors.New("--implement.timeout must be 1s to 1h, --implement.max-turns must be positive, and the ack extension must cover the implementation timeout plus 22m")
+	}
+	if o.Implement.GoCacheBucket != "" {
+		image := strings.TrimSpace(o.Implement.Image)
+		if !o.Implement.Enabled || !sandbox.ValidGoCacheBucket(o.Implement.GoCacheBucket) || !regexp.MustCompile(`@sha256:[a-f0-9]{64}$`).MatchString(image) {
+			return nil, errors.New("--implement.go-cache-bucket requires /implement, a bucket name, and a digest-pinned --implement.image with Go")
+		}
+		if o.PubSub.MaxExtension-o.Implement.Timeout < worker.ImplementationAckOverhead+sandbox.GoFetchTimeout {
+			return nil, errors.New("--implement.go-cache-bucket requires an ack extension covering the implementation timeout plus 27m")
+		}
 	}
 	if o.RepositoryID <= 0 || len(o.SenderIDs) == 0 {
 		return nil, errors.New("--repository-id and --sender-ids must contain positive GitHub IDs")
@@ -361,11 +371,21 @@ func serve(ctx context.Context, o options, senderIDs []int64) error {
 		if image == "" {
 			image = o.Sandbox.Image
 		}
-		consumer.Implement = &worker.Implementation{GitHub: gh, Run: func(ctx context.Context, id, prompt string, files map[string]string, archive []byte) (sandbox.Result, error) {
+		consumer.Implement = &worker.Implementation{GitHub: gh, Run: func(ctx context.Context, id, prompt string, files map[string]string, archive []byte, bundle *sandbox.GoBundle) (sandbox.Result, error) {
 			return metrics.sandbox(func() (sandbox.Result, error) {
-				return client.Implement(ctx, o.sandboxPod(image), id, prompt, files, archive, endpoint, o.Implement.Timeout, o.Implement.MaxTurns)
+				return client.ImplementWithGoBundle(ctx, o.sandboxPod(image), id, prompt, files, archive, bundle, endpoint, o.Implement.Timeout, o.Implement.MaxTurns)
 			})
 		}}
+		if bucket := o.Implement.GoCacheBucket; bucket != "" {
+			store, err := sandbox.NewGoGCSStore(ctx, bucket, o.GCP.CredentialsFile)
+			if err != nil {
+				return err
+			}
+			cache := sandbox.NewGoModuleCache(store, image, os.TempDir(), func(ctx context.Context, manifests sandbox.GoManifests, dst io.Writer) error {
+				return client.FetchGoModules(ctx, o.sandboxPod(image), manifests, os.TempDir(), dst)
+			})
+			consumer.Implement.PrepareGoModules = cache.Prepare
+		}
 	}
 	return receiver.Receive(ctx, auth.Require(metrics.delivery(consumer.Handle)))
 }
