@@ -162,8 +162,8 @@ func (c *Client) runObservedTask(ctx context.Context, pod AgentPod, task Task, a
 	if err := json.NewEncoder(stream).Encode(task); err != nil {
 		return Result{}, fmt.Errorf("write sandbox task: %w", err)
 	}
-	if _, err := io.CopyN(stream, archive, task.ArchiveSize); err != nil {
-		return Result{}, fmt.Errorf("write sandbox archive: %w", err)
+	if _, err := io.CopyN(stream, archive, task.ArchiveSize+task.GoBundleSize); err != nil {
+		return Result{}, fmt.Errorf("write sandbox inputs: %w", err)
 	}
 	chat := endpoint.relay(agent, stream, task.MaxTurns)
 	if running.IsRecording() {

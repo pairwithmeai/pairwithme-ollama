@@ -32,6 +32,7 @@ func main() {
 	flag.StringVar(&cfg.PiPath, "pi", "/usr/local/bin/pi", "pi binary")
 	flag.StringVar(&cfg.WorkRoot, "work", "/work", "work root (repo, session, home, cache)")
 	flag.StringVar(&cfg.GitPath, "git", "git", "git binary")
+	fetchGo := flag.Bool("fetch-go-modules", false, "Prepare pinned Go modules without running pi")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -49,6 +50,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
+	if *fetchGo {
+		in := bufio.NewReaderSize(os.Stdin, 3*sandbox.MaxGoManifest)
+		wire, err := sandbox.AcceptEvents(in)
+		if err != nil {
+			os.Exit(1)
+		}
+		runGoModuleFetch(ctx, cfg.WorkRoot, in, os.Stdout, wire)
+		return
+	}
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	events, err := sandbox.AcceptEvents(in)
 	if err != nil {

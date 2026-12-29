@@ -24,6 +24,7 @@ implement:
   image: "" # optional toolchain image; defaults to sandbox.image
   timeout: 30m
   maxTurns: 60
+  goCacheBucket: "" # optional GCS bucket for offline Go module bundles; requires digest-pinned Go image
 github:
   appID: ""
   privateKeySecret: "" # Secret Manager version: projects/PROJECT/secrets/SECRET/versions/VERSION

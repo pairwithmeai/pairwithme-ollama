@@ -3,7 +3,7 @@ package sandbox
 // The worker and cmd/sandbox-agent speak a one-shot protocol over the pod's
 // attached stdin and stdout:
 //
-//	stdin:  32-byte event key, one JSON Task line, then exactly Task.ArchiveSize bytes of gzip tar
+//	stdin:  32-byte event key, one JSON Task line, the source gzip tar, then optional Go bundle bytes
 //	stdout: encrypted Event lines; result terminates the run.
 //
 // After the archive, each chat event receives a sequence of ChatReply
@@ -25,8 +25,10 @@ type Task struct {
 	TimeoutSecs    int               `json:"timeout_secs"`
 	MaxTurns       int               `json:"max_turns,omitempty"`
 
-	ArchiveSize   int64  `json:"archive_size"`
-	ArchiveSHA256 string `json:"archive_sha256"`
+	ArchiveSize    int64  `json:"archive_size"`
+	ArchiveSHA256  string `json:"archive_sha256"`
+	GoBundleSize   int64  `json:"go_bundle_size,omitempty"`
+	GoBundleSHA256 string `json:"go_bundle_sha256,omitempty"`
 }
 
 // Model contains only public settings safe for sandbox tools.
